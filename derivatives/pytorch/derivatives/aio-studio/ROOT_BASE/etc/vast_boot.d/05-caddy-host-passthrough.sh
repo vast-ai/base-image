@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 # Selkies (internal port 16100) checks the browser's Origin against Host itself, so
 # Caddy must forward the browser's Host unchanged for it (ADR 0050). Adds the port to
 # CADDY_HOST_PASSTHROUGH and keeps any ports the template already listed. Identical in

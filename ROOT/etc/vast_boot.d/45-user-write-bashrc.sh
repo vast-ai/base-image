@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 if ! grep -q "### Entrypoint setup ###" /root/.bashrc > /dev/null 2>&1; then
     if [[ -f /home/user/.bashrc ]]; then

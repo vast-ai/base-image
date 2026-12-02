@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Generate the Jupyter certificate if run in SSH/Args Jupyter mode
 sleep 2

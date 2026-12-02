@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Enable autostart for selected supervisor services.
 # Usage: SUPERVISOR_AUTOSTART=comfyui,forge,unsloth-studio

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 set_git_safe_dirs() {
     # Prevents dubious ownership issues

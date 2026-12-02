@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Fresh-instance first-login credential for Unsloth Studio.
 #

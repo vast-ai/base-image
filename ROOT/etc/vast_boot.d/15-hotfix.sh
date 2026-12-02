@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Hotfix enablement
 # Very early run allows modification of any part of the startup routine.

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 # Print the current environment as /etc/environment lines, one per variable (ADR 0052).
 # Bash sources the file at boot and in every supervisor script and login shell, so a
