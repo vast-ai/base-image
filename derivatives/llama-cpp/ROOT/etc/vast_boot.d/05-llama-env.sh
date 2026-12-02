@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Environment variables for llama-server and terminal operation
 

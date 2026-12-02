@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Sync Python and conda environments if using volumes and not overridden
 sync_environment() {

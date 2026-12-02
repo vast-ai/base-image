@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 # Move workspace from image into container/volume only if the target does not exist
 sync_workspace() {

@@ -32,7 +32,14 @@ fi
 
 # Fallback: assemble the static snapshot directly (no portal app required).
 if cd /opt/portal-aio 2>/dev/null && /opt/portal-aio/venv/bin/python -c \
-    'import json; from capabilities import assemble_static; print(json.dumps(assemble_static(), indent=2))'; then
+    'import json, subprocess; from capabilities import assemble_static
+d = assemble_static()
+try:
+    # The portal is not answering, so say what did boot (ADR 0070).
+    d["boot"] = subprocess.run(["/opt/instance-tools/bin/vast-boot", "status"], capture_output=True, text=True, timeout=10).stdout.splitlines()
+except Exception:
+    pass
+print(json.dumps(d, indent=2))'; then
     emit_guide_pointer
     exit 0
 fi

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Ports whose app needs Caddy's localhost rewrite (ADR 0043).
 # ACE Step UI: the vite frontend port, fixed in ace-step-ui's vite.config.ts

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 # Launch the instance test runner in the background when INSTANCE_TEST=true.
 #
 # Ordering matters: this is numbered 70 so it runs after 65-supervisor-launch.sh
