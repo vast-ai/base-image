@@ -287,6 +287,164 @@ def test_mut_L131_external_without_the_sys_venv_shim_on_path():
         assert "L131" not in errs(replace(img, text=child), repo), flag
 
 
+_RAY_PIN = '"ray[default]<2.61"'
+
+
+def test_mut_L132_real_ray_install_with_its_bound_stripped_fires():
+    """The shipped vllm/vllm-omni Dockerfiles with the `<2.61` bound removed: the
+    unbounded resolve that pulled in Ray 2.61 and crash-looped the engine."""
+    for name in ("vllm", "vllm-omni"):
+        repo, img = _real(name)
+        assert _RAY_PIN in img.text, name
+        assert "L132" not in errs(img, repo), name
+        for unbounded in ("ray[default]", '"ray[default]"', "ray", '"ray[default]>=2.40"',
+                          '"ray[default]!=2.61.0"'):
+            mut = replace(img, text=img.text.replace(_RAY_PIN, unbounded))
+            assert "L132" in errs(mut, repo), (name, unbounded)
+
+
+def test_mut_L132_unquoted_bound_fires():
+    """Unquoted, `<2.61` is a shell redirect: the bound never reaches the installer."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, "ray[default]<2.61"))
+    assert has(mut, repo, "L132", "unquoted")
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<2.61"', "'ray<=2.60.0'", "ray==2.60.0",
+                                  '"ray[default,serve]>=2.40,<2.61"', "ray~=2.60.0",
+                                  "ray===2.60.1", '"ray<=2.60.1"', '"ray>=2.40,<2.61"',
+                                  '"ray==2.60.*"'])
+def test_L132_accepts_an_upper_bound(spec):
+    repo, img = _real("vllm")
+    ok = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert "L132" not in errs(ok, repo), spec
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<3"', '"ray[default]==2.*"',
+                                  '"ray[default]~=2.60"', '"ray[default]<=2.61.0"',
+                                  '"ray[default]>=2.40,!=2.61.*"'])
+def test_mut_L132_a_bound_that_admits_2_61_fires(spec):
+    """An upper bound is not enough: it has to exclude 2.61 and everything after."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert has(mut, repo, "L132", "admits Ray 2.61 or later"), spec
+
+
+@pytest.mark.parametrize("extra", ["RUN uv pip install Ray[default]\n",
+                                   "RUN uv pip install RAY\n",
+                                   "RUN /usr/local/bin/uv pip install ray\n",
+                                   "RUN pip3.12 install ray\n"])
+def test_mut_L132_name_case_and_installer_paths_fire(extra):
+    """Package names are case-insensitive (PEP 503); uv and versioned pip by path."""
+    repo, img = _real("vllm")
+    assert "L132" in errs(replace(img, text=img.text + "\n" + extra), repo), extra
+
+
+def test_mut_L132_unbounded_install_on_a_continuation_line_fires():
+    """parse() keeps a backslash continuation as a newline; the requirement on the next
+    line is still part of the install."""
+    repo, img = _real("vllm")
+    mut = img.text.replace(f"engine-constraints.txt {_RAY_PIN}",
+                           "engine-constraints.txt \\\n        ray[default]")
+    assert mut != img.text and "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_mut_L132_unbounded_exec_form_install_fires():
+    repo, img = _real("vllm")
+    mut = img.text + '\nRUN ["uv", "pip", "install", "--no-cache-dir", "ray[default]"]\n'
+    assert "L132" in errs(replace(img, text=mut), repo)
+    # no shell reads exec form, so a bound in it is a bound, not a redirect
+    ok = img.text + '\nRUN ["uv", "pip", "install", "ray[default]<2.61"]\n'
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_requirement_after_a_mid_word_hash_fires():
+    """A `#` inside a word (a URL fragment) is not a comment to bash."""
+    repo, img = _real("vllm")
+    mut = img.text + "\nRUN pip install git+https://example.com/x.git#egg=x ray\n"
+    assert "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_L132_a_spaced_bounded_spec_and_a_comment_do_not_fire():
+    repo, img = _real("vllm")
+    spaced = img.text.replace(_RAY_PIN, '"ray[default]>=2.40, <2.61"')
+    assert spaced != img.text and "L132" not in errs(replace(img, text=spaced), repo)
+    commented = img.text + "\nRUN uv pip install xray # ray must remain bounded\n"
+    assert "L132" not in errs(replace(img, text=commented), repo)
+
+
+def test_mut_L132_environment_marker_is_not_a_bound():
+    """A PEP 508 marker after `;` says nothing about the version."""
+    repo, img = _real("vllm")
+    marked = img.text.replace(_RAY_PIN, "\"ray[default]; python_version >= '3.10'\"")
+    assert marked != img.text and "L132" in errs(replace(img, text=marked), repo)
+    ok = img.text.replace(_RAY_PIN, "\"ray[default]<2.61; python_version >= '3.10'\"")
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_heredoc_script_install_fires():
+    """`RUN <<EOF` is a script: its lines are commands, and a comment line ends at its
+    own newline instead of swallowing the install after it."""
+    repo, img = _real("vllm")
+    script = ("\nRUN <<EOF\nset -e\n# install the dashboard\n"
+              "uv pip install --no-cache-dir \\\n    ray[default]\nEOF\n")
+    assert "L132" in errs(replace(img, text=img.text + script), repo)
+
+
+def test_L132_heredoc_lines_and_heredoc_data_do_not_fire():
+    repo, img = _real("vllm")
+    # separate lines are separate commands: `ray` here is echo's argument
+    lines = "\nRUN <<EOF\nuv pip install xray\necho ray\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + lines), repo)
+    # a heredoc fed to another command is data, not executed
+    data = "\nRUN cat > /opt/setup.sh <<EOF\nuv pip install ray[default]\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + data), repo)
+
+
+def test_L132_only_a_command_word_installs():
+    """`echo pip install ray` prints text, in shell form and in exec form."""
+    repo, img = _real("vllm")
+    for extra in ("\nRUN echo uv pip install ray\n",
+                  '\nRUN ["echo", "pip", "install", "ray"]\n'):
+        assert "L132" not in errs(replace(img, text=img.text + extra), repo), extra
+    for extra in ("\nRUN /venv/main/bin/pip install ray\n",
+                  "\nRUN python3 -m pip install ray\n",
+                  "\nRUN set -e && FOO=1 uv pip install ray\n"):
+        assert "L132" in errs(replace(img, text=img.text + extra), repo), extra
+
+
+def test_L132_a_redirect_after_a_bounded_spec_is_not_an_unquoted_bound():
+    repo, img = _real("vllm")
+    logged = img.text.replace(f"{_RAY_PIN} &&", f"{_RAY_PIN} > /tmp/install.log &&")
+    assert logged != img.text and "L132" not in errs(replace(img, text=logged), repo)
+
+
+def test_mut_L132_bound_outside_the_quotes_fires():
+    """`"ray[default]"<2.61` quotes only the name: the shell reads `<2.61` as a redirect,
+    so the installer gets an unbounded Ray even though the dequoted word looks bounded."""
+    repo, img = _real("vllm")
+    split = img.text.replace(_RAY_PIN, '"ray[default]"<2.61')
+    assert split != img.text and "L132" in errs(replace(img, text=split), repo)
+
+
+def test_L132_a_bound_in_a_trailing_comment_does_not_fire():
+    """A comment that mentions an unquoted spec is not part of the command."""
+    repo, img = _real("vllm")
+    extra = f"\nRUN uv pip install {_RAY_PIN} # keep ray[default]<2.61\n"
+    assert "L132" not in errs(replace(img, text=img.text + extra), repo)
+
+
+def test_L132_leaves_other_packages_and_images_alone():
+    """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
+    repo, img = _real("vllm")
+    for other in ("ray-foo", "xray", "array-api"):
+        assert "L132" not in errs(replace(img, text=img.text.replace(_RAY_PIN, other)),
+                                  repo), other
+    for name in ("sglang", "ollama", "openwebui"):
+        repo, img = _real(name)
+        assert "L132" not in errs(img, repo), name
+
+
 def test_mut_L116_external_pip_break_removed():
     repo, img = _real("vllm")
     assert "L116" not in errs(img, repo)
@@ -607,7 +765,7 @@ _GATED_FLOOR = frozenset({
     "L005", "L053", "L059", "L060", "L061", "L062", "L063", "L064", "L065", "L066",
     "L067", "L069", "L070", "L071", "L079", "L082", "L086", "L089", "L090", "L091",
     "L092", "L093", "L095", "L096", "L097", "L098", "L099", "L100", "L101", "L109",
-    "L110", "L111", "L113", "L114", "L120", "L130", "L131",
+    "L110", "L111", "L113", "L114", "L120", "L130", "L131", "L132",
 })
 
 
@@ -5292,9 +5450,9 @@ def test_L101_real_vllm_system_install_after_convert_fires():
     """vllm's `ray[default]` was installed `--system` after convert: into the engine's
     site-packages after the mirror was built, so the venv never saw it."""
     repo, img = _real("vllm")
-    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt ray[default]",
-                            "uv pip install --system --no-cache-dir ray[default]")
-    assert "--system --no-cache-dir ray" in text
+    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt \"ray[default]<2.61\"",
+                            "uv pip install --system --no-cache-dir \"ray[default]<2.61\"")
+    assert "--system --no-cache-dir \"ray" in text
     assert any("--system" in f.msg for f in _l101(replace(img, text=text), repo))
 
 

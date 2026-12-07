@@ -20,6 +20,7 @@ from typing import Callable, Iterable
 
 from .discover import Image, discover
 from .dockerfile import parse, stages, code_text, ini_sections, arg_defaults, resolve, parse_ref
+from .dockerfile import _HEREDOC
 
 _DOCKER_HUB = (None, "docker.io", "index.docker.io", "registry-1.docker.io")
 
@@ -116,6 +117,7 @@ RULES: list[tuple[str, str, str]] = [
     ("L113", ERROR, "A default base reference in an external or derivative Dockerfile (`ARG <NAME>=vastai/base-image:<tag>`) is a DATED tag. The base promote writes dated tags and moves `-auto` ones; it never touches an undated tag like `stock-ubuntu24.04-py312`, so a default pointing at one builds from whatever that tag last held. In 2026-10 all five externals defaulted to it, no workflow overrode it, and its last write was January: every external shipped January's Caddy fork and base tooling through the CA-distrust remediation (ADR 0058)"),
     ("L114", ERROR, "An image built on a base that ships `lib/refresh-ca-data.sh` runs it after its last install step and before `env-hash` (the Dockerfiles in `linter.REFRESH_CA_DATA_DOCKERFILES`, widened as each derivative moves to such a base). The base refreshes its own CA data, but every later install can bring a stale copy back: in 2026-10 the pytorch multi images created supplementary venvs after the base's refresh, each bundling an ensurepip pip 25.0.1 whose vendored certifi trusted the compromised eMudhra chains, which blocked the pytorch promotion (ADR 0058)"),
     ("L115", ERROR, "A derivative or external image that overlays one of the CA-trust files (`lib/refresh-ca-data.sh`, `lib/pip-trust-floor.env` under its own `ROOT/opt/instance-tools/`) carries a byte-identical copy of the base's. Derivatives take these files from their dated base, so an image pinned to a base older than a CA-trust fix overlays the current copies as a one-off until the base is rebuilt; but its `COPY ./ROOT /` then shadows the base, and a copy left behind when the base changes again keeps the old floor and the old refresh -- the drift L110 exists to stop, invisible to L110 because L110 reads only the base's paths. Identical, or removed (ADR 0058)"),
+    ("L132", ERROR, "Every `pip install`/`uv pip install` of Ray (`ray` or `ray[...]`, any case) in an image's Dockerfile carries a version spec that excludes Ray 2.61 and every later release -- an upper bound such as `<2.61`, `<=2.60.1` or `==2.60.1`; `<3`, `==2.*`, `~=2.60` or a lower bound alone do not -- and the spec is quoted so the shell does not read `<` as a redirect. Recent upstream vLLM images (0.18 and later) ship no Ray, so the engine freeze these installs are constrained to holds none and an unbounded install took the newest release: Ray 2.61 turned token authentication on by default, `ray start --head` then exits for want of a token, and the engine crash-looped on every host with nothing in this tree changed. The 2.61 ceiling is ADR 0071's temporary pin and moves only with that decision; the build-time assertion in each Dockerfile is the backstop for Ray arriving by any route this rule cannot see (ADR 0071)"),
     ("L131", ERROR, "An external image's Dockerfile puts `/opt/sys-venv/shim` on `ENV PATH` ahead of the inherited `PATH`. When an instance is created in Jupyter launch mode the platform rebuilds the image and runs an unpinned `pip install jupyter ... ipython ...` with the first `pip` on PATH. `tools/convert-non-vast-image.sh` builds `/opt/sys-venv` with those packages already in it and a shim directory exposing its `pip`, so that install lands there and finds nothing to do. Without the shim on PATH the first `pip` is the ENGINE's, and the install changes the engine's own packages on every host, to whatever PyPI holds that day. Measured 2026-11-26 on vllm-omni v0.34.0, the one external image without the entry: the engine ships psutil 6.1.0, the newest ipython requires psutil >= 7, the platform's pip upgraded it in place, and on the instance `/venv/main` pointed at files that no longer existed and the engine could not import psutil. It failed on every draw. The entry was left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds it at boot; the platform's install runs at create, before any boot stage. External only: an image built on our base inherits the entry"),
     ("L130", ERROR, "A `uv pip install` into `/venv/main` in `tools/convert-non-vast-image.sh` or in an external image's Dockerfile carries a constraint file. On an external image `/venv/main` mirrors the engine's own packages (ADR 0048), and an install that is free to choose versions replaces a mirrored package with a newer copy whenever something it pulls asks for one. `venv-mirror verify` then fails the build, correctly: the engine would run the copy. Measured 2026-11-26 on the vllm-omni v0.34.0 build: the script's plain `uv pip install ipykernel` resolved ipython 9.19.1, which requires psutil >= 7; the engine ships psutil 6.1.0, so uv removed it and installed 7.2.2, and no v0.34.0 image could be built. Nothing in our tree had changed; the engine's psutil had. Constrained to what is already installed, the same command resolves ipython 9.12.0 and leaves psutil alone. The two Dockerfiles that add Ray already did this; the shared script did not. THIS RULE IS AN EARLY WARNING, NOT THE GATE. It reads `uv pip install` where `uv` is the command that runs and the environment is named by `--python`/`-p` (the directory or any path in it) or by a `VIRTUAL_ENV=`/`UV_PYTHON=` assignment in front of the command. It does not see `pip` run from the environment, an activated environment, `uv` behind a wrapper or with an option before `pip`, or an interpreter named through a variable. The gate for all of those is `venv-mirror verify --build`, which every image with a mirror runs and which fails the build on any replaced package"),
     ("L129", ERROR, "A workflow that builds upstream registry tags on both amd64 and arm64 builds and merges only the architectures upstream published for each tag. The variant matrix used to be crossed with a fixed [amd64, arm64] list. Upstream publishes some tags for one architecture only (measured 2026-11-23 on lmsysorg/sglang: `dev-ernie-55-flash` is amd64 only, `dev-inkling-2-small-cu134` and `qwen38-fn-rubin` are arm64 only), so the build for the missing architecture failed with `no match for platform in manifest` or `exec format error`, and because promotion requires every build job to succeed, the run published nothing, including a sibling variant that had built on both. The rule requires three things of a workflow that has a `check-dockerhub-release` step and an `ARCHES_JSON` naming linux/arm64: the matrix entry records `arches`, the cross-product filters on it, and `merge-arch-manifests` is passed `arches:`. ADR 0035, amendment 2026-11-23"),
@@ -2452,6 +2454,157 @@ def check_external_sys_venv_shim_on_path(img: Image) -> Iterable[Finding]:
                       "runs the engine's pip and replaces the engine's packages (L131)")
 
 
+_RAY_REQ = re.compile(r"^ray(?:\[[^\]]*\])?\s*(?P<spec>[<>=!~].*)?$", re.S | re.I)
+# ADR 0071's temporary pin: an install must exclude this release and every later one.
+_RAY_CEILING = (2, 61)
+_SPEC_CLAUSE = re.compile(r"^\s*(===|==|~=|<=|>=|!=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?")
+
+
+def _release(parts: tuple[int, ...], n: int) -> tuple[int, ...]:
+    return parts + (0,) * (n - len(parts))
+
+
+def _spec_excludes_from(spec: str, ceiling: tuple[int, ...]) -> bool:
+    """Whether a PEP 440 specifier admits no version at or above `ceiling`. A spec is
+    the intersection of its clauses, so one clause that caps below the ceiling is
+    enough: `<X` with X <= ceiling, `<=X`/`==X`/`===X` with X < ceiling, `==X.*` and
+    `~=X.Y` when the release they stop short of is <= ceiling. Only the release
+    numbers are compared (stdlib; imagegen does not depend on `packaging`). A clause
+    that does not parse caps nothing."""
+    for clause in spec.split(","):
+        m = _SPEC_CLAUSE.match(clause)
+        if not m:
+            continue
+        op, ver, wild = m.group(1), tuple(int(x) for x in m.group(2).split(".")), m.group(3)
+        n = max(len(ver), len(ceiling)) + 1
+        v, c = _release(ver, n), _release(ceiling, n)
+        if wild or op == "~=":
+            # ==2.60.* stops short of 2.61; ~=2.60.1 means ==2.60.*; ~=2.60 means ==2.*
+            prefix = ver if wild else ver[:-1]
+            if op not in ("==", "~=") or not prefix:
+                continue
+            stop = _release(prefix[:-1] + (prefix[-1] + 1,), n)
+            if stop <= c:
+                return True
+        elif (op == "<" and v <= c) or (op in ("<=", "==", "===") and v < c):
+            return True
+    return False
+
+
+def _run_lines(ins) -> list[str]:
+    """A RUN's executed shell as logical lines. parse() joins a continuation with a
+    newline, so outside a heredoc a newline is not a command boundary. A heredoc that
+    IS the script (`RUN <<EOF`, `bash <<EOF`) is in `exec` with its real lines, joined
+    only at a backslash; one fed to another command is data and is not in `exec`."""
+    text = ins.exec
+    if _HEREDOC.search(ins.value) and text == ins.value:
+        return ("RUN " + text.replace("\\\n", " ")).split("\n")
+    return ["RUN " + text.replace("\n", " ")]
+
+
+def _pip_install_args(words: list[str]) -> list[str] | None:
+    """The arguments when the command RUNS a pip install: `uv pip install`, `pip`,
+    `pip3`, `pip3.12` `install` (uv and pip also by path), or `python[3] -m pip install`. None otherwise, so
+    `echo pip install ray` is text, not an install."""
+    w = words[_command_word(words)[0]:]
+    base = w[0].rsplit("/", 1)[-1] if w else ""
+    if base == "uv" and w[1:3] == ["pip", "install"]:
+        return w[3:]
+    if re.fullmatch(r"pip[\d.]*", base) and w[1:2] == ["install"]:
+        return w[2:]
+    if re.fullmatch(r"python[\d.]*", base) and w[1:4] == ["-m", "pip", "install"]:
+        return w[4:]
+    return None
+
+
+def _redirected_word_prefixes(line: str) -> set[str]:
+    """For each unquoted `<`/`>` that falls INSIDE a shell word, the word as the shell
+    reads it up to that point (quotes removed). Scans with _shell_commands' quoting
+    rules and stops at an unquoted word-initial `#`, so a redirect in a comment, or one
+    that begins its own word (`... > log`), is not reported."""
+    found, word, quote, in_word, i, n = set(), [], None, False, 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                word.append(line[i])
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote, in_word = c, True
+        elif c == "\\" and i + 1 < n:
+            i += 1
+            word.append(line[i])
+            in_word = True
+        elif c in "<>":
+            if in_word:
+                found.add("".join(word))
+            word, in_word = [], False
+        elif c.isspace() or c in ";&|()`":
+            word, in_word = [], False
+        elif c == "#" and not in_word:
+            break
+        else:
+            word.append(c)
+            in_word = True
+        i += 1
+    return found
+
+
+def _ray_installs(text: str) -> Iterable[tuple[int, str, bool]]:
+    """(line, requirement, unquoted) for each `ray`/`ray[...]` requirement a RUN's pip
+    install names (L130's shell splitting: quotes removed, `#` comments dropped, exec
+    form read as its argv). A PEP 508 marker (`; python_version ...`) is dropped from
+    the requirement. `unquoted` is set when an unquoted `<`/`>` sits inside the
+    requirement's own shell word (`ray[default]<2.61`, `"ray[default]"<2.61`): the shell
+    took the bound as a redirect and the installer never saw it. A redirect that starts
+    a word of its own, and anything in a comment, is not the requirement's."""
+    for ins in parse(text):
+        if ins.cmd != "RUN":
+            continue
+        for line in _run_lines(ins):
+            for words in _line_commands(line):
+                for arg in _pip_install_args(words) or []:
+                    req = arg.split(";", 1)[0].strip()
+                    m = _RAY_REQ.match(req)
+                    if not m:
+                        continue
+                    name = (req[:m.start("spec")] if m.group("spec") else req).strip()
+                    yield ins.line, req, name in _redirected_word_prefixes(line)
+
+
+def check_ray_version_bounded(img: Image) -> Iterable[Finding]:
+    """L132 — an image that installs Ray bounds its version from above.
+
+    vllm and vllm-omni installed `ray[default]` with no bound. Upstream vLLM 0.18 and
+    later ship no Ray, so the engine freeze they constrain against held none and the
+    resolver took the newest release (0.13-0.17 ship Ray, which the freeze holds). Ray 2.61
+    made token authentication the default, `ray start --head` in ray.sh exited for want
+    of a token, and the engine crash-looped on every host. A Ray upgrade changes how the
+    cluster authenticates and what it exposes, so it must be a reviewed change (ADR 0071).
+
+    Reads `pip install`/`uv pip install` in RUN instructions, shell or exec form, across
+    continuation lines and with comments dropped. Blind spots (docs/invariants.md) are
+    covered by the build-time assertion on the installed Ray in each Dockerfile."""
+    for line, req, unquoted in _ray_installs(img.text):
+        if unquoted:
+            yield Finding("L132", ERROR, img.name, f"Dockerfile:{line}",
+                          f"Ray spec {req} is unquoted -- the shell reads `<`/`>` as a "
+                          "redirect; quote the whole spec (ADR 0071)")
+            continue
+        spec = _RAY_REQ.match(req).group("spec") or ""
+        if not _spec_excludes_from(spec, _RAY_CEILING):
+            what = "admits Ray 2.61 or later" if spec.strip() else "has no upper bound"
+            yield Finding("L132", ERROR, img.name, f"Dockerfile:{line}",
+                          f"Ray installed as {req} {what} -- a rebuild takes whatever "
+                          "Ray is newest (2.61 made token auth the default and "
+                          "`ray start --head` stopped starting); bound it, e.g. "
+                          "\"ray[default]<2.61\" (ADR 0071)")
+
+
 def check_llama_cuda_assert(img: Image) -> Iterable[Finding]:
     """L056 — an image that source-builds Unsloth Studio's bundled llama.cpp via
     `unsloth studio setup` MUST also assert the CUDA backend artifact exists.
@@ -2926,6 +3079,7 @@ IMAGE_CHECKS: list[Callable[[Image], Iterable[Finding]]] = [
     check_torch_guard, check_no_auto_backend, check_uv_pip,
     check_conf_triple, check_util_order, check_supervisor_executable,
     check_external_env, check_external_pip_break, check_external_sys_venv_shim_on_path,
+    check_ray_version_bounded,
     check_llama_cuda_assert, check_llama_sass_coverage,
     check_vendored_script_is_executed, check_forge_opencv_is_headless,
     check_ai_toolkit_binds_loopback, check_curl_download_fails_on_http_error,
@@ -4382,12 +4536,9 @@ def _in_main_venv(value: str) -> bool:
     return value.rstrip("/") == _MAIN_VENV or value.startswith(_MAIN_VENV + "/")
 
 
-def _unconstrained_main_venv_install(words: list[str]) -> bool:
-    """Whether a command RUNS `uv pip install` into /venv/main with no constraint file.
-    `uv` must be the command itself: `echo uv pip install ...` prints text.
-
-    The environment is named by `--python`/`-p`, or, without one, by a `VIRTUAL_ENV=`
-    or `UV_PYTHON=` assignment in front of the command."""
+def _command_word(words: list[str]) -> tuple[int, dict[str, str]]:
+    """Index of the word a simple command runs, past `RUN --flag`s, `VAR=value`
+    assignments and the `_SHELL_PREFIX` words, and the assignments seen on the way."""
     k, env = 0, {}
     if words[:1] == ["RUN"]:                       # RUN --mount=... --network=... <command>
         k = 1
@@ -4400,6 +4551,16 @@ def _unconstrained_main_venv_install(words: list[str]) -> bool:
         elif words[k] not in _SHELL_PREFIX:
             break
         k += 1
+    return k, env
+
+
+def _unconstrained_main_venv_install(words: list[str]) -> bool:
+    """Whether a command RUNS `uv pip install` into /venv/main with no constraint file.
+    `uv` must be the command itself: `echo uv pip install ...` prints text.
+
+    The environment is named by `--python`/`-p`, or, without one, by a `VIRTUAL_ENV=`
+    or `UV_PYTHON=` assignment in front of the command."""
+    k, env = _command_word(words)
     if words[k:k + 3] != ["uv", "pip", "install"]:
         return False
     args = words[k + 3:]
