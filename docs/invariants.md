@@ -2642,7 +2642,12 @@ Ray, so the freeze holds no Ray version and the resolver takes the newest releas
   dashboard behind Caddy and the unmapped listeners in the section on Ray's public
   listeners above, is deferred to a security review (ADR 0071). Lifting the pin needs
   that decision first.
-- L132 reads shell-form and exec-form RUNs, across continuation lines and with
-  comments dropped; a spec may contain spaces when quoted (`"ray>=2.40, <2.61"`).
+- L132 is a guard for direct installs, not a shell interpreter. It splits commands
+  the way L130 does and counts `uv pip install`, `pip`/`pip3 install` (or a path to
+  one) and `python -m pip install` only as the command word, so `echo pip install
+  ray` is text. It reads shell and exec form, joins continuations, takes a `RUN <<EOF`
+  script line by line and ignores a heredoc fed to another command as data. A quoted
+  spec may contain spaces (`"ray>=2.40, <2.61"`); a PEP 508 marker after `;` is not
+  a bound.
 - L132 does not see Ray pulled in through a requirements file, a constraint file or
   another package's dependency, nor an install run through a variable or wrapper.

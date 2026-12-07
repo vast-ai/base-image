@@ -351,6 +351,52 @@ def test_L132_a_spaced_bounded_spec_and_a_comment_do_not_fire():
     assert "L132" not in errs(replace(img, text=commented), repo)
 
 
+def test_mut_L132_environment_marker_is_not_a_bound():
+    """A PEP 508 marker after `;` says nothing about the version."""
+    repo, img = _real("vllm")
+    marked = img.text.replace(_RAY_PIN, "\"ray[default]; python_version >= '3.10'\"")
+    assert marked != img.text and "L132" in errs(replace(img, text=marked), repo)
+    ok = img.text.replace(_RAY_PIN, "\"ray[default]<2.61; python_version >= '3.10'\"")
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_heredoc_script_install_fires():
+    """`RUN <<EOF` is a script: its lines are commands, and a comment line ends at its
+    own newline instead of swallowing the install after it."""
+    repo, img = _real("vllm")
+    script = ("\nRUN <<EOF\nset -e\n# install the dashboard\n"
+              "uv pip install --no-cache-dir \\\n    ray[default]\nEOF\n")
+    assert "L132" in errs(replace(img, text=img.text + script), repo)
+
+
+def test_L132_heredoc_lines_and_heredoc_data_do_not_fire():
+    repo, img = _real("vllm")
+    # separate lines are separate commands: `ray` here is echo's argument
+    lines = "\nRUN <<EOF\nuv pip install xray\necho ray\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + lines), repo)
+    # a heredoc fed to another command is data, not executed
+    data = "\nRUN cat > /opt/setup.sh <<EOF\nuv pip install ray[default]\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + data), repo)
+
+
+def test_L132_only_a_command_word_installs():
+    """`echo pip install ray` prints text, in shell form and in exec form."""
+    repo, img = _real("vllm")
+    for extra in ("\nRUN echo uv pip install ray\n",
+                  '\nRUN ["echo", "pip", "install", "ray"]\n'):
+        assert "L132" not in errs(replace(img, text=img.text + extra), repo), extra
+    for extra in ("\nRUN /venv/main/bin/pip install ray\n",
+                  "\nRUN python3 -m pip install ray\n",
+                  "\nRUN set -e && FOO=1 uv pip install ray\n"):
+        assert "L132" in errs(replace(img, text=img.text + extra), repo), extra
+
+
+def test_L132_a_redirect_after_a_bounded_spec_is_not_an_unquoted_bound():
+    repo, img = _real("vllm")
+    logged = img.text.replace(f"{_RAY_PIN} &&", f"{_RAY_PIN} > /tmp/install.log &&")
+    assert logged != img.text and "L132" not in errs(replace(img, text=logged), repo)
+
+
 def test_L132_leaves_other_packages_and_images_alone():
     """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
     repo, img = _real("vllm")

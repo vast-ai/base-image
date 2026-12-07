@@ -14,13 +14,13 @@ import os
 import datetime
 import json
 import re
-import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
 
 from .discover import Image, discover
 from .dockerfile import parse, stages, code_text, ini_sections, arg_defaults, resolve, parse_ref
+from .dockerfile import _HEREDOC
 
 _DOCKER_HUB = (None, "docker.io", "index.docker.io", "registry-1.docker.io")
 
@@ -2456,73 +2456,55 @@ def check_external_sys_venv_shim_on_path(img: Image) -> Iterable[Finding]:
 
 _RAY_REQ = re.compile(r"^ray(?:\[[^\]]*\])?\s*(?P<spec>[<>=!~].*)?$", re.S)
 _UPPER_BOUND = re.compile(r"(?:^|,)\s*(?:<=?|==|~=)\s*\d")
-_SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"})
 
 
-def _strip_shell_comment(cmd: str) -> str:
-    """`cmd` up to its first unquoted `#` that starts a word, as the shell reads it.
-    shlex would also cut at a `#` inside a word (a URL's `#egg=`, `$#`); bash does not."""
-    quote, i, n = None, 0, len(cmd)
-    while i < n:
-        c = cmd[i]
-        if quote:
-            if c == quote:
-                quote = None
-            elif c == "\\" and quote == '"':
-                i += 1
-        elif c in "'\"":
-            quote = c
-        elif c == "\\":
-            i += 1
-        elif c == "#" and (i == 0 or cmd[i - 1].isspace()):
-            return cmd[:i]
-        i += 1
-    return cmd
+def _run_lines(ins) -> list[str]:
+    """A RUN's executed shell as logical lines. parse() joins a continuation with a
+    newline, so outside a heredoc a newline is not a command boundary. A heredoc that
+    IS the script (`RUN <<EOF`, `bash <<EOF`) is in `exec` with its real lines, joined
+    only at a backslash; one fed to another command is data and is not in `exec`."""
+    text = ins.exec
+    if _HEREDOC.search(ins.value) and text == ins.value:
+        return ("RUN " + text.replace("\\\n", " ")).split("\n")
+    return ["RUN " + text.replace("\n", " ")]
 
 
-def _run_tokens(ins) -> tuple[list[str], bool]:
-    """A RUN's executed command as tokens, and whether shell operators are tokens of
-    their own. Exec form (`RUN ["uv", "pip", ...]`) is its JSON argv, which no shell
-    reads. Shell form has its continuations joined (parse() keeps them as newlines),
-    its comments dropped, and is split by shlex with quotes removed and `&&`, `;`,
-    `|`, `<`, `>` as separate tokens -- so a token that still holds `<` was quoted."""
-    text = ins.exec.strip()
-    if text.startswith("["):
-        try:
-            argv = json.loads(text)
-        except ValueError:
-            argv = None
-        if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
-            return argv, False
-    cmd = _strip_shell_comment(text.replace("\n", " "))
-    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
-    lex.whitespace_split = True
-    lex.commenters = ""
-    try:
-        return list(lex), True
-    except ValueError:                 # unbalanced quote: fall back to plain words
-        return cmd.split(), True
+def _pip_install_args(words: list[str]) -> list[str] | None:
+    """The arguments when the command RUNS a pip install: `uv pip install`, `pip`/`pip3`
+    (or a path to one) `install`, or `python[3] -m pip install`. None otherwise, so
+    `echo pip install ray` is text, not an install."""
+    w = words[_command_word(words)[0]:]
+    if w[:3] == ["uv", "pip", "install"]:
+        return w[3:]
+    base = w[0].rsplit("/", 1)[-1] if w else ""
+    if base in ("pip", "pip3") and w[1:2] == ["install"]:
+        return w[2:]
+    if re.fullmatch(r"python[\d.]*", base) and w[1:4] == ["-m", "pip", "install"]:
+        return w[4:]
+    return None
 
 
 def _ray_installs(text: str) -> Iterable[tuple[int, str, bool]]:
-    """(line, requirement, unquoted) for each `ray`/`ray[...]` requirement that a RUN's
-    `pip install` (`uv pip`, `python -m pip`, `pip3`, a path to pip) names. `unquoted`
-    is set when the requirement is followed by a `<`/`>` redirect: the shell took the
-    bound as a redirect, and the installer never saw it."""
+    """(line, requirement, unquoted) for each `ray`/`ray[...]` requirement a RUN's pip
+    install names (L130's shell splitting: quotes removed, `#` comments dropped, exec
+    form read as its argv). A PEP 508 marker (`; python_version ...`) is dropped from
+    the requirement. `unquoted` is set when the name is written bare, outside quotes,
+    straight against a `<`/`>`: the shell took the bound as a redirect and the
+    installer never saw it. A redirect after a quoted spec is just a redirect."""
     for ins in parse(text):
         if ins.cmd != "RUN":
             continue
-        toks, shell = _run_tokens(ins)
-        for i in range(len(toks) - 1):
-            if toks[i].rsplit("/", 1)[-1] not in ("pip", "pip3") or toks[i + 1] != "install":
-                continue
-            j = i + 2
-            while j < len(toks) and not (shell and toks[j] in _SHELL_OPERATORS):
-                if _RAY_REQ.match(toks[j]):
-                    nxt = toks[j + 1] if j + 1 < len(toks) else ""
-                    unquoted = shell and nxt[:1] in ("<", ">") and not nxt.strip("<>&|")
-                    yield ins.line, toks[j] + (nxt + toks[j + 2] if unquoted and j + 2 < len(toks) else ""), unquoted
-                j += 1
+        for line in _run_lines(ins):
+            for words in _line_commands(line):
+                for arg in _pip_install_args(words) or []:
+                    req = arg.split(";", 1)[0].strip()
+                    m = _RAY_REQ.match(req)
+                    if not m:
+                        continue
+                    name = req[:m.start("spec")] if m.group("spec") else req
+                    bare = re.search(r"(?:^|[\s;&|])" + re.escape(name.strip()) + r"[<>]",
+                                     line)
+                    yield ins.line, req, bool(bare)
 
 
 def check_ray_version_bounded(img: Image) -> Iterable[Finding]:
@@ -4481,12 +4463,9 @@ def _in_main_venv(value: str) -> bool:
     return value.rstrip("/") == _MAIN_VENV or value.startswith(_MAIN_VENV + "/")
 
 
-def _unconstrained_main_venv_install(words: list[str]) -> bool:
-    """Whether a command RUNS `uv pip install` into /venv/main with no constraint file.
-    `uv` must be the command itself: `echo uv pip install ...` prints text.
-
-    The environment is named by `--python`/`-p`, or, without one, by a `VIRTUAL_ENV=`
-    or `UV_PYTHON=` assignment in front of the command."""
+def _command_word(words: list[str]) -> tuple[int, dict[str, str]]:
+    """Index of the word a simple command runs, past `RUN --flag`s, `VAR=value`
+    assignments and the `_SHELL_PREFIX` words, and the assignments seen on the way."""
     k, env = 0, {}
     if words[:1] == ["RUN"]:                       # RUN --mount=... --network=... <command>
         k = 1
@@ -4499,6 +4478,16 @@ def _unconstrained_main_venv_install(words: list[str]) -> bool:
         elif words[k] not in _SHELL_PREFIX:
             break
         k += 1
+    return k, env
+
+
+def _unconstrained_main_venv_install(words: list[str]) -> bool:
+    """Whether a command RUNS `uv pip install` into /venv/main with no constraint file.
+    `uv` must be the command itself: `echo uv pip install ...` prints text.
+
+    The environment is named by `--python`/`-p`, or, without one, by a `VIRTUAL_ENV=`
+    or `UV_PYTHON=` assignment in front of the command."""
+    k, env = _command_word(words)
     if words[k:k + 3] != ["uv", "pip", "install"]:
         return False
     args = words[k + 3:]
