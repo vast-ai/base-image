@@ -2621,3 +2621,26 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   interpreters are the ones found.
 - Not covered: entrypoint launch mode and SSH launch mode were not measured.
 
+
+### An image that installs Ray bounds its version from above — **GATED (L132)**
+
+vllm and vllm-omni add `ray[default]` to `/venv/main` for the head `ray.sh` starts. The
+install is constrained to the engine's freeze (L130), but upstream vLLM images ship no
+Ray, so the freeze holds no Ray version and the resolver takes the newest release.
+
+- Ray 2.61 made token authentication the default. `ray start --head` exits with "Token
+  authentication is enabled but no authentication token was found", and `ray start`
+  never creates a token. `vllm.sh` waits for the head, times out and restarts: the
+  engine crash-loops and `10-vllm-serving` and `12-vllm-contract` fail. Images built
+  with Ray 2.60 or older were unaffected. Nothing in this tree had changed.
+- The rule: every `pip install`/`uv pip install` of `ray` or `ray[...]` in a Dockerfile
+  carries an upper bound (`<`, `<=`, `==` or `~=`), and the spec is quoted, because an
+  unquoted `<` is a shell redirect and the bound never reaches the installer. A lower
+  bound or `!=` alone is not a bound.
+- Both images hold `"ray[default]<2.61"`. The pin is temporary: how the head and the
+  engine (a Ray client in the same container) authenticate, and what that means for the
+  dashboard behind Caddy and the unmapped listeners in the section on Ray's public
+  listeners above, is deferred to a security review (ADR 0071). Lifting the pin needs
+  that decision first.
+- L132 does not see Ray pulled in through a requirements file, a constraint file or
+  another package's dependency, nor an install run through a variable or wrapper.

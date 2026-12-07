@@ -287,6 +287,48 @@ def test_mut_L131_external_without_the_sys_venv_shim_on_path():
         assert "L131" not in errs(replace(img, text=child), repo), flag
 
 
+_RAY_PIN = '"ray[default]<2.61"'
+
+
+def test_mut_L132_real_ray_install_with_its_bound_stripped_fires():
+    """The shipped vllm/vllm-omni Dockerfiles with the `<2.61` bound removed: the
+    unbounded resolve that pulled in Ray 2.61 and crash-looped the engine."""
+    for name in ("vllm", "vllm-omni"):
+        repo, img = _real(name)
+        assert _RAY_PIN in img.text, name
+        assert "L132" not in errs(img, repo), name
+        for unbounded in ("ray[default]", '"ray[default]"', "ray", '"ray[default]>=2.40"',
+                          '"ray[default]!=2.61.0"'):
+            mut = replace(img, text=img.text.replace(_RAY_PIN, unbounded))
+            assert "L132" in errs(mut, repo), (name, unbounded)
+
+
+def test_mut_L132_unquoted_bound_fires():
+    """Unquoted, `<2.61` is a shell redirect: the bound never reaches the installer."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, "ray[default]<2.61"))
+    assert has(mut, repo, "L132", "unquoted")
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<2.61"', "'ray<=2.60.0'", "ray==2.60.0",
+                                  '"ray[default,serve]>=2.40,<2.61"', "ray~=2.60.0"])
+def test_L132_accepts_an_upper_bound(spec):
+    repo, img = _real("vllm")
+    ok = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert "L132" not in errs(ok, repo), spec
+
+
+def test_L132_leaves_other_packages_and_images_alone():
+    """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
+    repo, img = _real("vllm")
+    for other in ("ray-foo", "xray", "array-api"):
+        assert "L132" not in errs(replace(img, text=img.text.replace(_RAY_PIN, other)),
+                                  repo), other
+    for name in ("sglang", "ollama", "openwebui"):
+        repo, img = _real(name)
+        assert "L132" not in errs(img, repo), name
+
+
 def test_mut_L116_external_pip_break_removed():
     repo, img = _real("vllm")
     assert "L116" not in errs(img, repo)
@@ -607,7 +649,7 @@ _GATED_FLOOR = frozenset({
     "L005", "L053", "L059", "L060", "L061", "L062", "L063", "L064", "L065", "L066",
     "L067", "L069", "L070", "L071", "L079", "L082", "L086", "L089", "L090", "L091",
     "L092", "L093", "L095", "L096", "L097", "L098", "L099", "L100", "L101", "L109",
-    "L110", "L111", "L113", "L114", "L120", "L130", "L131",
+    "L110", "L111", "L113", "L114", "L120", "L130", "L131", "L132",
 })
 
 
@@ -5292,9 +5334,9 @@ def test_L101_real_vllm_system_install_after_convert_fires():
     """vllm's `ray[default]` was installed `--system` after convert: into the engine's
     site-packages after the mirror was built, so the venv never saw it."""
     repo, img = _real("vllm")
-    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt ray[default]",
-                            "uv pip install --system --no-cache-dir ray[default]")
-    assert "--system --no-cache-dir ray" in text
+    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt \"ray[default]<2.61\"",
+                            "uv pip install --system --no-cache-dir \"ray[default]<2.61\"")
+    assert "--system --no-cache-dir \"ray" in text
     assert any("--system" in f.msg for f in _l101(replace(img, text=text), repo))
 
 
