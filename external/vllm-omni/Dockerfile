@@ -68,11 +68,14 @@ RUN \
 # and exposure decision is made in a security review (ADR 0071). Do not lift it
 # without deciding how the head and the in-container vLLM client get a token, or an
 # explicit, reviewed opt-out. The spec is quoted: unquoted, the shell reads `<` as a
-# redirect.
+# redirect. The check after the install is the real gate: it reads the Ray that is
+# installed, however it arrived (the engine's own, a dependency, this install), and
+# fails the build at 2.61 or later.
 RUN \
     set -euo pipefail && \
     uv pip freeze --python /venv/main/bin/python | grep -v -E ' @ |^-e ' > /tmp/engine-constraints.txt && \
     uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt "ray[default]<2.61" && \
+    /venv/main/bin/python -c "import re, sys, ray; v = ray.__version__; sys.exit(0 if tuple(map(int, re.match(r'(\d+)\.(\d+)', v).groups())) < (2, 61) else 'ray ' + v + ' is 2.61 or later; see ADR 0071')" && \
     rm /tmp/engine-constraints.txt
 
 # vLLM keeps audio decoding behind an optional extra and the upstream image does not

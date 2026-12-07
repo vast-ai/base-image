@@ -2625,29 +2625,41 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 
 vllm and vllm-omni add `ray[default]` to `/venv/main` for the head `ray.sh` starts. The
-install is constrained to the engine's freeze (L130), but upstream vLLM images ship no
-Ray, so the freeze holds no Ray version and the resolver takes the newest release.
+install is constrained to the engine's freeze (L130). Upstream vLLM 0.13 to 0.17 require
+`ray[cgraph]>=2.48` and ship Ray (v0.13.0 ships 2.52.1), so on those engines, the
+Dockerfiles' default bases among them (vllm v0.13.0, vllm-omni v0.14.0), Ray comes from
+the freeze and stays below 2.61. vLLM 0.18 and later ship no Ray: the freeze holds no
+Ray version, and an unbounded install took the newest release.
 
 - Ray 2.61 made token authentication the default. `ray start --head` exits with "Token
   authentication is enabled but no authentication token was found", and `ray start`
   never creates a token. `vllm.sh` waits for the head, times out and restarts: the
   engine crash-loops and `10-vllm-serving` and `12-vllm-contract` fail. Images built
   with Ray 2.60 or older were unaffected. Nothing in this tree had changed.
-- The rule: every `pip install`/`uv pip install` of `ray` or `ray[...]` in a Dockerfile
-  carries an upper bound (`<`, `<=`, `==` or `~=`), and the spec is quoted, because an
-  unquoted `<` is a shell redirect and the bound never reaches the installer. A lower
-  bound or `!=` alone is not a bound.
+- The rule: every `pip install`/`uv pip install` of `ray` or `ray[...]` (any case) in a
+  Dockerfile carries a spec that excludes Ray 2.61 and every later release, and the spec
+  is quoted, because an unquoted `<` is a shell redirect and the bound never reaches the
+  installer. `<2.61`, `<=2.60.1`, `==2.60.1`, `===2.60.1`, `==2.60.*` and
+  `>=2.40,<2.61` pass; `<3`, `==2.*`, `~=2.60`, `<=2.61.0`, a lower bound or `!=` alone
+  fail. The 2.61 ceiling is ADR 0071's and moves only with that decision.
 - Both images hold `"ray[default]<2.61"`. The pin is temporary: how the head and the
   engine (a Ray client in the same container) authenticate, and what that means for the
   dashboard behind Caddy and the unmapped listeners in the section on Ray's public
   listeners above, is deferred to a security review (ADR 0071). Lifting the pin needs
   that decision first.
+- **The build-time assertion is the gate; L132 is the early warning.** Right after the
+  install, each Dockerfile runs `/venv/main/bin/python` to read `ray.__version__` and
+  fails the build at 2.61 or later. It sees the Ray that is installed however it
+  arrived: from the engine, as a dependency, through a file, or from this install. It
+  is the backstop for everything below that L132 cannot see.
 - L132 is a guard for direct installs, not a shell interpreter. It splits commands
-  the way L130 does and counts `uv pip install`, `pip`/`pip3 install` (or a path to
-  one) and `python -m pip install` only as the command word, so `echo pip install
-  ray` is text. It reads shell and exec form, joins continuations, takes a `RUN <<EOF`
-  script line by line and ignores a heredoc fed to another command as data. A quoted
-  spec may contain spaces (`"ray>=2.40, <2.61"`); a PEP 508 marker after `;` is not
-  a bound.
-- L132 does not see Ray pulled in through a requirements file, a constraint file or
-  another package's dependency, nor an install run through a variable or wrapper.
+  the way L130 does and counts `uv pip install`, `pip`/`pip3`/`pip3.12 install` (uv and
+  pip also by path) and `python -m pip install` only as the command word, so `echo pip
+  install ray` is text. It reads shell and exec form, joins continuations, takes a
+  `RUN <<EOF` script line by line and ignores a heredoc fed to another command as data.
+  A quoted spec may contain spaces (`"ray>=2.40, <2.61"`); a PEP 508 marker after `;`
+  is not a bound.
+- L132 blind spots, all covered by the assertion: `sudo`; `bash -c '...'`; uv global
+  options before `pip` (`uv --quiet pip install`); a `RUN --mount=... <<EOF` script
+  (parse() reads the `--flag` as the command word); requirements and constraint files;
+  an install run through a variable or wrapper; Ray as another package's dependency.

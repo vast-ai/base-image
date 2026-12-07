@@ -311,11 +311,33 @@ def test_mut_L132_unquoted_bound_fires():
 
 
 @pytest.mark.parametrize("spec", ['"ray[default]<2.61"', "'ray<=2.60.0'", "ray==2.60.0",
-                                  '"ray[default,serve]>=2.40,<2.61"', "ray~=2.60.0"])
+                                  '"ray[default,serve]>=2.40,<2.61"', "ray~=2.60.0",
+                                  "ray===2.60.1", '"ray<=2.60.1"', '"ray>=2.40,<2.61"',
+                                  '"ray==2.60.*"'])
 def test_L132_accepts_an_upper_bound(spec):
     repo, img = _real("vllm")
     ok = replace(img, text=img.text.replace(_RAY_PIN, spec))
     assert "L132" not in errs(ok, repo), spec
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<3"', '"ray[default]==2.*"',
+                                  '"ray[default]~=2.60"', '"ray[default]<=2.61.0"',
+                                  '"ray[default]>=2.40,!=2.61.*"'])
+def test_mut_L132_a_bound_that_admits_2_61_fires(spec):
+    """An upper bound is not enough: it has to exclude 2.61 and everything after."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert has(mut, repo, "L132", "admits Ray 2.61 or later"), spec
+
+
+@pytest.mark.parametrize("extra", ["RUN uv pip install Ray[default]\n",
+                                   "RUN uv pip install RAY\n",
+                                   "RUN /usr/local/bin/uv pip install ray\n",
+                                   "RUN pip3.12 install ray\n"])
+def test_mut_L132_name_case_and_installer_paths_fire(extra):
+    """Package names are case-insensitive (PEP 503); uv and versioned pip by path."""
+    repo, img = _real("vllm")
+    assert "L132" in errs(replace(img, text=img.text + "\n" + extra), repo), extra
 
 
 def test_mut_L132_unbounded_install_on_a_continuation_line_fires():
