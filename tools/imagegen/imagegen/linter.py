@@ -14,6 +14,7 @@ import os
 import datetime
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -2453,22 +2454,75 @@ def check_external_sys_venv_shim_on_path(img: Image) -> Iterable[Finding]:
                       "runs the engine's pip and replaces the engine's packages (L131)")
 
 
-_PIP_INSTALL = re.compile(r"\bpip3?\s+install\b([^\n;&|]*)")
-_RAY_REQ = re.compile(r"^ray(?:\[[^\]]*\])?(?P<spec>[<>=!~].*)?$")
+_RAY_REQ = re.compile(r"^ray(?:\[[^\]]*\])?\s*(?P<spec>[<>=!~].*)?$", re.S)
 _UPPER_BOUND = re.compile(r"(?:^|,)\s*(?:<=?|==|~=)\s*\d")
+_SHELL_OPERATORS = frozenset({"&&", "||", ";", "|", "&", "(", ")", ";;", "|&"})
 
 
-def _ray_installs(text: str) -> Iterable[tuple[int, str]]:
-    """(line, word as written) for each `ray`/`ray[...]` requirement a RUN's pip or
-    uv-pip install names. Words are whitespace-split from the executed text and read
-    with one pair of surrounding quotes removed."""
+def _strip_shell_comment(cmd: str) -> str:
+    """`cmd` up to its first unquoted `#` that starts a word, as the shell reads it.
+    shlex would also cut at a `#` inside a word (a URL's `#egg=`, `$#`); bash does not."""
+    quote, i, n = None, 0, len(cmd)
+    while i < n:
+        c = cmd[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"':
+                i += 1
+        elif c in "'\"":
+            quote = c
+        elif c == "\\":
+            i += 1
+        elif c == "#" and (i == 0 or cmd[i - 1].isspace()):
+            return cmd[:i]
+        i += 1
+    return cmd
+
+
+def _run_tokens(ins) -> tuple[list[str], bool]:
+    """A RUN's executed command as tokens, and whether shell operators are tokens of
+    their own. Exec form (`RUN ["uv", "pip", ...]`) is its JSON argv, which no shell
+    reads. Shell form has its continuations joined (parse() keeps them as newlines),
+    its comments dropped, and is split by shlex with quotes removed and `&&`, `;`,
+    `|`, `<`, `>` as separate tokens -- so a token that still holds `<` was quoted."""
+    text = ins.exec.strip()
+    if text.startswith("["):
+        try:
+            argv = json.loads(text)
+        except ValueError:
+            argv = None
+        if isinstance(argv, list) and all(isinstance(a, str) for a in argv):
+            return argv, False
+    cmd = _strip_shell_comment(text.replace("\n", " "))
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        return list(lex), True
+    except ValueError:                 # unbalanced quote: fall back to plain words
+        return cmd.split(), True
+
+
+def _ray_installs(text: str) -> Iterable[tuple[int, str, bool]]:
+    """(line, requirement, unquoted) for each `ray`/`ray[...]` requirement that a RUN's
+    `pip install` (`uv pip`, `python -m pip`, `pip3`, a path to pip) names. `unquoted`
+    is set when the requirement is followed by a `<`/`>` redirect: the shell took the
+    bound as a redirect, and the installer never saw it."""
     for ins in parse(text):
         if ins.cmd != "RUN":
             continue
-        for m in _PIP_INSTALL.finditer(ins.exec):
-            for w in m.group(1).split():
-                if _RAY_REQ.match(w.strip("\"'")):
-                    yield ins.line, w
+        toks, shell = _run_tokens(ins)
+        for i in range(len(toks) - 1):
+            if toks[i].rsplit("/", 1)[-1] not in ("pip", "pip3") or toks[i + 1] != "install":
+                continue
+            j = i + 2
+            while j < len(toks) and not (shell and toks[j] in _SHELL_OPERATORS):
+                if _RAY_REQ.match(toks[j]):
+                    nxt = toks[j + 1] if j + 1 < len(toks) else ""
+                    unquoted = shell and nxt[:1] in ("<", ">") and not nxt.strip("<>&|")
+                    yield ins.line, toks[j] + (nxt + toks[j + 2] if unquoted and j + 2 < len(toks) else ""), unquoted
+                j += 1
 
 
 def check_ray_version_bounded(img: Image) -> Iterable[Finding]:
@@ -2480,20 +2534,20 @@ def check_ray_version_bounded(img: Image) -> Iterable[Finding]:
     of a token, and the engine crash-looped on every host. A Ray upgrade changes how the
     cluster authenticates and what it exposes, so it must be a reviewed change (ADR 0071).
 
-    Reads `pip install`/`uv pip install` in RUN instructions. Does not see Ray pulled in
-    through a requirements file, a constraint file or another package's dependency."""
-    for line, word in _ray_installs(img.text):
-        spec = _RAY_REQ.match(word.strip("\"'")).group("spec") or ""
-        if not _UPPER_BOUND.search(spec):
+    Reads `pip install`/`uv pip install` in RUN instructions, shell or exec form, across
+    continuation lines and with comments dropped. Does not see Ray pulled in through a
+    requirements file, a constraint file or another package's dependency."""
+    for line, req, unquoted in _ray_installs(img.text):
+        if unquoted:
             yield Finding("L132", ERROR, img.name, f"Dockerfile:{line}",
-                          f"Ray installed as {word} with no upper bound -- a rebuild takes "
+                          f"Ray spec {req} is unquoted -- the shell reads `<`/`>` as a "
+                          "redirect; quote the whole spec (ADR 0071)")
+        elif not _UPPER_BOUND.search(_RAY_REQ.match(req).group("spec") or ""):
+            yield Finding("L132", ERROR, img.name, f"Dockerfile:{line}",
+                          f"Ray installed as {req} with no upper bound -- a rebuild takes "
                           "whatever Ray is newest (2.61 made token auth the default and "
                           "`ray start --head` stopped starting); bound it, e.g. "
                           "\"ray[default]<2.61\" (ADR 0071)")
-        elif re.search(r"[<>]", word) and word[0] not in "\"'":
-            yield Finding("L132", ERROR, img.name, f"Dockerfile:{line}",
-                          f"Ray spec {word} is unquoted -- the shell reads `<`/`>` as a "
-                          "redirect; quote the whole spec (ADR 0071)")
 
 
 def check_llama_cuda_assert(img: Image) -> Iterable[Finding]:

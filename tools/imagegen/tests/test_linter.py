@@ -318,6 +318,39 @@ def test_L132_accepts_an_upper_bound(spec):
     assert "L132" not in errs(ok, repo), spec
 
 
+def test_mut_L132_unbounded_install_on_a_continuation_line_fires():
+    """parse() keeps a backslash continuation as a newline; the requirement on the next
+    line is still part of the install."""
+    repo, img = _real("vllm")
+    mut = img.text.replace(f"engine-constraints.txt {_RAY_PIN}",
+                           "engine-constraints.txt \\\n        ray[default]")
+    assert mut != img.text and "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_mut_L132_unbounded_exec_form_install_fires():
+    repo, img = _real("vllm")
+    mut = img.text + '\nRUN ["uv", "pip", "install", "--no-cache-dir", "ray[default]"]\n'
+    assert "L132" in errs(replace(img, text=mut), repo)
+    # no shell reads exec form, so a bound in it is a bound, not a redirect
+    ok = img.text + '\nRUN ["uv", "pip", "install", "ray[default]<2.61"]\n'
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_requirement_after_a_mid_word_hash_fires():
+    """A `#` inside a word (a URL fragment) is not a comment to bash."""
+    repo, img = _real("vllm")
+    mut = img.text + "\nRUN pip install git+https://example.com/x.git#egg=x ray\n"
+    assert "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_L132_a_spaced_bounded_spec_and_a_comment_do_not_fire():
+    repo, img = _real("vllm")
+    spaced = img.text.replace(_RAY_PIN, '"ray[default]>=2.40, <2.61"')
+    assert spaced != img.text and "L132" not in errs(replace(img, text=spaced), repo)
+    commented = img.text + "\nRUN uv pip install xray # ray must remain bounded\n"
+    assert "L132" not in errs(replace(img, text=commented), repo)
+
+
 def test_L132_leaves_other_packages_and_images_alone():
     """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
     repo, img = _real("vllm")
