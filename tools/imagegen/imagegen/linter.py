@@ -2484,13 +2484,51 @@ def _pip_install_args(words: list[str]) -> list[str] | None:
     return None
 
 
+def _redirected_word_prefixes(line: str) -> set[str]:
+    """For each unquoted `<`/`>` that falls INSIDE a shell word, the word as the shell
+    reads it up to that point (quotes removed). Scans with _shell_commands' quoting
+    rules and stops at an unquoted word-initial `#`, so a redirect in a comment, or one
+    that begins its own word (`... > log`), is not reported."""
+    found, word, quote, in_word, i, n = set(), [], None, False, 0, len(line)
+    while i < n:
+        c = line[i]
+        if quote:
+            if c == quote:
+                quote = None
+            elif c == "\\" and quote == '"' and i + 1 < n:
+                i += 1
+                word.append(line[i])
+            else:
+                word.append(c)
+        elif c in "'\"":
+            quote, in_word = c, True
+        elif c == "\\" and i + 1 < n:
+            i += 1
+            word.append(line[i])
+            in_word = True
+        elif c in "<>":
+            if in_word:
+                found.add("".join(word))
+            word, in_word = [], False
+        elif c.isspace() or c in ";&|()`":
+            word, in_word = [], False
+        elif c == "#" and not in_word:
+            break
+        else:
+            word.append(c)
+            in_word = True
+        i += 1
+    return found
+
+
 def _ray_installs(text: str) -> Iterable[tuple[int, str, bool]]:
     """(line, requirement, unquoted) for each `ray`/`ray[...]` requirement a RUN's pip
     install names (L130's shell splitting: quotes removed, `#` comments dropped, exec
     form read as its argv). A PEP 508 marker (`; python_version ...`) is dropped from
-    the requirement. `unquoted` is set when the name is written bare, outside quotes,
-    straight against a `<`/`>`: the shell took the bound as a redirect and the
-    installer never saw it. A redirect after a quoted spec is just a redirect."""
+    the requirement. `unquoted` is set when an unquoted `<`/`>` sits inside the
+    requirement's own shell word (`ray[default]<2.61`, `"ray[default]"<2.61`): the shell
+    took the bound as a redirect and the installer never saw it. A redirect that starts
+    a word of its own, and anything in a comment, is not the requirement's."""
     for ins in parse(text):
         if ins.cmd != "RUN":
             continue
@@ -2501,10 +2539,8 @@ def _ray_installs(text: str) -> Iterable[tuple[int, str, bool]]:
                     m = _RAY_REQ.match(req)
                     if not m:
                         continue
-                    name = req[:m.start("spec")] if m.group("spec") else req
-                    bare = re.search(r"(?:^|[\s;&|])" + re.escape(name.strip()) + r"[<>]",
-                                     line)
-                    yield ins.line, req, bool(bare)
+                    name = (req[:m.start("spec")] if m.group("spec") else req).strip()
+                    yield ins.line, req, name in _redirected_word_prefixes(line)
 
 
 def check_ray_version_bounded(img: Image) -> Iterable[Finding]:

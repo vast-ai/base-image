@@ -397,6 +397,21 @@ def test_L132_a_redirect_after_a_bounded_spec_is_not_an_unquoted_bound():
     assert logged != img.text and "L132" not in errs(replace(img, text=logged), repo)
 
 
+def test_mut_L132_bound_outside_the_quotes_fires():
+    """`"ray[default]"<2.61` quotes only the name: the shell reads `<2.61` as a redirect,
+    so the installer gets an unbounded Ray even though the dequoted word looks bounded."""
+    repo, img = _real("vllm")
+    split = img.text.replace(_RAY_PIN, '"ray[default]"<2.61')
+    assert split != img.text and "L132" in errs(replace(img, text=split), repo)
+
+
+def test_L132_a_bound_in_a_trailing_comment_does_not_fire():
+    """A comment that mentions an unquoted spec is not part of the command."""
+    repo, img = _real("vllm")
+    extra = f"\nRUN uv pip install {_RAY_PIN} # keep ray[default]<2.61\n"
+    assert "L132" not in errs(replace(img, text=img.text + extra), repo)
+
+
 def test_L132_leaves_other_packages_and_images_alone():
     """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
     repo, img = _real("vllm")
