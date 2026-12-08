@@ -2678,7 +2678,14 @@ published until a single commit was dispatched by hand as a custom tag.
   across the platforms in the index) from the same image config the CUDA label comes
   from (ADR 0035). A line older than `NIGHTLY_MAX_AGE_DAYS` (7) is left out with a
   `::warning::` naming it. The run fails if a build time cannot be read, or if no line
-  is left (ADR 0072).
+  is left (ADR 0072). Every platform in the index must carry a readable `created`. A
+  platform without one is an unreadable age, not a platform to skip: skipping it would
+  let a fresh amd64 config vouch for an arm64 of unknown age.
+- `tools/template_manager/tests/test_vllm_nightly_lines.py` runs the step's real
+  script against a stub `docker` and checks which lines reach the matrix: a frozen line
+  is left out, the oldest platform decides, and a missing or unparseable `created`, an
+  unresolvable tag and an all-stale list each fail the run. Restoring the filter that
+  skipped platforms without `created` fails the missing-`created` test.
 - Verified against upstream on 2026-12-08 by running the step's script: `nightly`
   (built 2026-12-08) is kept, `cu129-nightly` (55 days old) is left out with a
   warning, a 120-day threshold keeps both, a 0-day threshold fails with nothing to

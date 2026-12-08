@@ -60,8 +60,9 @@ Option C, applied to `build-vllm.yml`'s nightly step:
   without dropping a line that is still in use.
 - A stale line is left out with a `::warning::` that names it and gives its build
   date.
-- The run fails if an image's `created` time cannot be read. This follows ADR 0035:
-  fail rather than guess.
+- The run fails if an image's `created` time cannot be read. This includes one
+  platform in an index having no `created`: the other platforms do not vouch for its
+  age. This follows ADR 0035: fail rather than guess.
 - The run fails if every line is stale, because there is nothing current to build.
 - The list of lines is unchanged.
 
