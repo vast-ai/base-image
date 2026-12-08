@@ -2663,3 +2663,31 @@ Ray version, and an unbounded install took the newest release.
   options before `pip` (`uv --quiet pip install`); a `RUN --mount=... <<EOF` script
   (parse() reads the `--flag` as the command word); requirements and constraint files;
   an install run through a variable or wrapper; Ray as another package's dependency.
+
+
+### A nightly build leaves out an upstream line that has stopped publishing — **GATED (L135)**
+
+`build-vllm.yml` builds a nightly from each line in a fixed list (`nightly`,
+`cu129-nightly`). Upstream stops publishing a line without deleting its tag:
+`cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, and both still
+resolve. The frozen cu129 image crashes on boot (`libnvrtc.so.13` missing). Its QA cell
+blocks, a blocked cell skips the manifest merge for every cell, and no vLLM nightly
+published until a single commit was dispatched by hand as a custom tag.
+
+- The rule: the nightly step reads each line's build time (`created`, the oldest
+  across the platforms in the index) from the same image config the CUDA label comes
+  from (ADR 0035). A line older than `NIGHTLY_MAX_AGE_DAYS` (7) is left out with a
+  `::warning::` naming it. The run fails if a build time cannot be read, or if no line
+  is left (ADR 0072).
+- Verified against upstream on 2026-12-08 by running the step's script: `nightly`
+  (built 2026-12-08) is kept, `cu129-nightly` (55 days old) is left out with a
+  warning, a 120-day threshold keeps both, a 0-day threshold fails with nothing to
+  build, and a tag that does not resolve fails on the unreadable build time.
+- L135 is a presence check, as L087 is. In a workflow that resolves upstream images,
+  a step that loops over more than one tag, with at least one nightly tag, must read
+  `.created`. The check is per step. A mutation test strips the read from the shipped
+  `build-vllm.yml` and expects L135 to fire.
+- Out of scope: the vllm-omni and sglang nightly steps each build one upstream tag,
+  so there is no other line to fall back to. Lines upstream publishes but the list
+  does not name (`cu135-nightly`) are not added. Which lines to build is our decision
+  (ADR 0072, Option D).

@@ -45,6 +45,9 @@ env:
   DEFAULT_DOCKERHUB_REPO: "vllm"
   # 12 hours
   RELEASE_AGE_THRESHOLD: 43200
+  # A nightly line whose upstream image is older than this has stopped being
+  # published and is left out of the nightly build (ADR 0072)
+  NIGHTLY_MAX_AGE_DAYS: 7
 
 jobs:
   preflight:
@@ -124,10 +127,33 @@ jobs:
           # to change without renaming either, so read it off the ARTIFACT rather
           # than asserting it here (ADR 0035). The labels this replaces happen to be
           # right today; they are still a claim nothing was checking.
+          #
+          # Upstream also stops publishing a line without deleting its tag:
+          # cu129-nightly froze on 2026-10-14 and still resolves. A frozen line
+          # is not a nightly any more, and its QA cell blocking skips the manifest
+          # merge for EVERY cell, so nothing publishes. Each line's age is read
+          # from the same config (the oldest platform's `created`); a line older
+          # than NIGHTLY_MAX_AGE_DAYS is left out with a warning, an unreadable
+          # age fails the run, and so does a matrix left empty (ADR 0072).
           MATRIX="[]"
+          now=$(date -u +%s)
+          max_age=$(( NIGHTLY_MAX_AGE_DAYS * 86400 ))
           for tag in nightly cu129-nightly; do
               config=$(docker buildx imagetools inspect \
                   --format '{{ json .Image }}' "vllm/vllm-openai:${tag}" 2>/dev/null || true)
+              created=$(printf '%s' "$config" \
+                  | jq -r '[.. | objects | select(has("rootfs") and has("created"))
+                            | .created | sub("\\.[0-9]+"; "") | fromdateiso8601] | min // empty' \
+                  2>/dev/null || true)
+              if [[ ! "$created" =~ ^[0-9]+$ ]]; then
+                  echo "::error::${tag}: could not read the image's created time; refusing to guess whether upstream still publishes it"
+                  exit 1
+              fi
+              age=$(( now - created ))
+              if (( age > max_age )); then
+                  echo "::warning::${tag}: upstream image is $(( age / 86400 )) days old (built $(date -u -d "@${created}" +%F)); upstream has stopped publishing this line, leaving it out of this build"
+                  continue
+              fi
               mapfile -t cuda_seen < <(printf '%s' "$config" \
                   | jq -r '[.. | objects | select(has("Env")) | .Env[]?
                             | select(startswith("CUDA_VERSION="))] | unique | .[]' 2>/dev/null \
@@ -141,6 +167,11 @@ jobs:
               echo "  ${tag} -> CUDA ${cuda} (image reports ${cuda_full})"
               MATRIX=$(echo "$MATRIX" | jq -c --arg t "$tag" --arg c "$cuda" '. + [{tag: $t, cuda: $c}]')
           done
+
+          if [[ "$(jq 'length' <<< "$MATRIX")" == "0" ]]; then
+              echo "::error::every upstream nightly line is older than ${NIGHTLY_MAX_AGE_DAYS} days; nothing current to build"
+              exit 1
+          fi
 
           COLLISIONS=$(echo "$MATRIX" | jq -r '
             group_by(.cuda) | map(select(length > 1)) | .[]
