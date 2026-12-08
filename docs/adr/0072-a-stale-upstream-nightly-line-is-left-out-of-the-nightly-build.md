@@ -1,6 +1,6 @@
 # ADR 0072 — A stale upstream nightly line is left out of the nightly build
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Decision owner:** base-image maintainers
 
