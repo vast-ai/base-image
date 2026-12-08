@@ -117,6 +117,7 @@ RULES: list[tuple[str, str, str]] = [
     ("L113", ERROR, "A default base reference in an external or derivative Dockerfile (`ARG <NAME>=vastai/base-image:<tag>`) is a DATED tag. The base promote writes dated tags and moves `-auto` ones; it never touches an undated tag like `stock-ubuntu24.04-py312`, so a default pointing at one builds from whatever that tag last held. In 2026-10 all five externals defaulted to it, no workflow overrode it, and its last write was January: every external shipped January's Caddy fork and base tooling through the CA-distrust remediation (ADR 0058)"),
     ("L114", ERROR, "An image built on a base that ships `lib/refresh-ca-data.sh` runs it after its last install step and before `env-hash` (the Dockerfiles in `linter.REFRESH_CA_DATA_DOCKERFILES`, widened as each derivative moves to such a base). The base refreshes its own CA data, but every later install can bring a stale copy back: in 2026-10 the pytorch multi images created supplementary venvs after the base's refresh, each bundling an ensurepip pip 25.0.1 whose vendored certifi trusted the compromised eMudhra chains, which blocked the pytorch promotion (ADR 0058)"),
     ("L115", ERROR, "A derivative or external image that overlays one of the CA-trust files (`lib/refresh-ca-data.sh`, `lib/pip-trust-floor.env` under its own `ROOT/opt/instance-tools/`) carries a byte-identical copy of the base's. Derivatives take these files from their dated base, so an image pinned to a base older than a CA-trust fix overlays the current copies as a one-off until the base is rebuilt; but its `COPY ./ROOT /` then shadows the base, and a copy left behind when the base changes again keeps the old floor and the old refresh -- the drift L110 exists to stop, invisible to L110 because L110 reads only the base's paths. Identical, or removed (ADR 0058)"),
+    ("L135", ERROR, "A nightly step that builds more than one upstream line (a `for` loop over several tags, one of them a nightly tag) reads each line's age from the image config (`created`) and leaves a stale line out. Upstream stops publishing a nightly line without deleting its tag, so the tag keeps resolving to the last image it got: `vllm/vllm-openai:cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, while `nightly` and `cu135-nightly` moved on. `build-vllm.yml` built every listed line, the frozen cu129 image crashed on boot (`libnvrtc.so.13` missing), its QA cell blocked, and a blocked cell skips the manifest merge for EVERY cell, so no nightly published for weeks with nothing in this tree changed. Read the age from the same config the CUDA label comes from (ADR 0035), leave a line older than the threshold out with a warning, and fail when the age cannot be read or no line is left (ADR 0072). Checked PER STEP, as L087 is. A nightly step with a single upstream tag (vllm-omni, sglang) is out of scope: it has no other line to fall back to"),
     ("L132", ERROR, "Every `pip install`/`uv pip install` of Ray (`ray` or `ray[...]`, any case) in an image's Dockerfile carries a version spec that excludes Ray 2.61 and every later release -- an upper bound such as `<2.61`, `<=2.60.1` or `==2.60.1`; `<3`, `==2.*`, `~=2.60` or a lower bound alone do not -- and the spec is quoted so the shell does not read `<` as a redirect. Recent upstream vLLM images (0.18 and later) ship no Ray, so the engine freeze these installs are constrained to holds none and an unbounded install took the newest release: Ray 2.61 turned token authentication on by default, `ray start --head` then exits for want of a token, and the engine crash-looped on every host with nothing in this tree changed. The 2.61 ceiling is ADR 0071's temporary pin and moves only with that decision; the build-time assertion in each Dockerfile is the backstop for Ray arriving by any route this rule cannot see (ADR 0071)"),
     ("L131", ERROR, "An external image's Dockerfile puts `/opt/sys-venv/shim` on `ENV PATH` ahead of the inherited `PATH`. When an instance is created in Jupyter launch mode the platform rebuilds the image and runs an unpinned `pip install jupyter ... ipython ...` with the first `pip` on PATH. `tools/convert-non-vast-image.sh` builds `/opt/sys-venv` with those packages already in it and a shim directory exposing its `pip`, so that install lands there and finds nothing to do. Without the shim on PATH the first `pip` is the ENGINE's, and the install changes the engine's own packages on every host, to whatever PyPI holds that day. Measured 2026-11-26 on vllm-omni v0.34.0, the one external image without the entry: the engine ships psutil 6.1.0, the newest ipython requires psutil >= 7, the platform's pip upgraded it in place, and on the instance `/venv/main` pointed at files that no longer existed and the engine could not import psutil. It failed on every draw. The entry was left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds it at boot; the platform's install runs at create, before any boot stage. External only: an image built on our base inherits the entry"),
     ("L130", ERROR, "A `uv pip install` into `/venv/main` in `tools/convert-non-vast-image.sh` or in an external image's Dockerfile carries a constraint file. On an external image `/venv/main` mirrors the engine's own packages (ADR 0048), and an install that is free to choose versions replaces a mirrored package with a newer copy whenever something it pulls asks for one. `venv-mirror verify` then fails the build, correctly: the engine would run the copy. Measured 2026-11-26 on the vllm-omni v0.34.0 build: the script's plain `uv pip install ipykernel` resolved ipython 9.19.1, which requires psutil >= 7; the engine ships psutil 6.1.0, so uv removed it and installed 7.2.2, and no v0.34.0 image could be built. Nothing in our tree had changed; the engine's psutil had. Constrained to what is already installed, the same command resolves ipython 9.12.0 and leaves psutil alone. The two Dockerfiles that add Ray already did this; the shared script did not. THIS RULE IS AN EARLY WARNING, NOT THE GATE. It reads `uv pip install` where `uv` is the command that runs and the environment is named by `--python`/`-p` (the directory or any path in it) or by a `VIRTUAL_ENV=`/`UV_PYTHON=` assignment in front of the command. It does not see `pip` run from the environment, an activated environment, `uv` behind a wrapper or with an option before `pip`, or an interpreter named through a variable. The gate for all of those is `venv-mirror verify --build`, which every image with a mirror runs and which fails the build on any replaced package"),
@@ -3679,6 +3680,51 @@ def check_upstream_cuda_label_comes_from_the_artifact(repo: Path) -> Iterable[Fi
 
 
 
+# L135 - a nightly step that builds several upstream lines leaves a stale one out
+# (ADR 0072). Evidence of the check is the step reading the image's `created` time.
+_NIGHTLY_LOOP = re.compile(r"^\s*for\s+\w+\s+in\s+([^;\n]+?)\s*;?\s*do\b", re.M)
+_READS_CREATED = re.compile(r"\.created\b")
+
+
+def check_nightly_lines_are_current(repo: Path) -> Iterable[Finding]:
+    """L135 - each upstream nightly line's age is read and a stale line is left out."""
+    wfdir = repo / ".github" / "workflows"
+    if not wfdir.is_dir():
+        return
+    import yaml  # lazy
+    for wf in sorted(wfdir.iterdir()):
+        if wf.suffix not in (".yml", ".yaml") or not wf.is_file():
+            continue
+        text = wf.read_text(encoding="utf-8", errors="replace")
+        if "check-dockerhub-release" not in text:
+            continue
+        try:
+            data = yaml.safe_load(text)
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+        for jobname, job in (data.get("jobs") or {}).items():
+            if not isinstance(job, dict):
+                continue
+            for step in (job.get("steps") or []):
+                if not isinstance(step, dict):
+                    continue
+                run = str(step.get("run") or "")
+                lines = [m.group(1).split() for m in _NIGHTLY_LOOP.finditer(run)]
+                if not any(len(w) > 1 and any("nightly" in x for x in w) for w in lines):
+                    continue
+                if _READS_CREATED.search(run):
+                    continue
+                name = step.get("name") or step.get("id") or "<unnamed>"
+                yield Finding("L135", ERROR, "-", f".github/workflows/{wf.name}",
+                              f"job `{jobname}` step `{name}` builds several upstream nightly "
+                              f"lines without reading their age - upstream stops publishing a "
+                              f"line without deleting its tag, and one frozen line blocks the "
+                              f"manifest merge for every cell. Read `created` from the image "
+                              f"config and leave a stale line out (ADR 0072)")
+
+
 # L088 - a test that sources a sibling helper must ship it. `$(dirname "$0")/NAME`
 # where NAME is a bare filename; `/../lib.sh` and friends are path segments, not
 # siblings, and are deliberately not matched.
@@ -5039,6 +5085,7 @@ REPO_CHECKS: list[Callable[[Path], Iterable[Finding]]] = [
     check_test_timeout_covers_its_waits, check_running_is_not_a_serving_verdict,
     check_upstream_cuda_label_comes_from_the_artifact,
     check_upstream_arches_come_from_the_artifact,
+    check_nightly_lines_are_current,
     check_a_test_ships_the_sibling_it_reaches_for,
     check_copyleft_licence_path_resolves,
     check_workflow_if_has_no_folded_comment,

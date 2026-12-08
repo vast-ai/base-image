@@ -3835,6 +3835,89 @@ jobs:
     assert not _codes(repo, "L087")
 
 
+# ---- L135: a nightly step leaves a stale upstream line out (ADR 0072) ----
+
+
+_TWO_NIGHTLY_LINES = """      - name: Handle nightly build
+        id: nightly-check
+        run: |
+          MATRIX="[]"
+          for tag in nightly cu129-nightly; do
+              config=$(docker buildx imagetools inspect --format '{{ json .Image }}' "vendor/thing:${tag}")
+              cuda=$(printf '%s' "$config" | jq -r '.. | .Env? // empty' | grep CUDA_VERSION | cut -d= -f2)
+              MATRIX=$(jq -c --arg t "$tag" --arg c "${cuda%.*}" '. + [{tag: $t, cuda: $c}]' <<< "$MATRIX")
+          done
+"""
+
+_READS_AGE = """      - name: Handle nightly build
+        id: nightly-check
+        run: |
+          MATRIX="[]"
+          for tag in nightly cu129-nightly; do
+              config=$(docker buildx imagetools inspect --format '{{ json .Image }}' "vendor/thing:${tag}")
+              created=$(printf '%s' "$config" | jq -r '[.. | objects | select(has("rootfs")) | .created] | min')
+              (( $(date +%s) - $(date -d "$created" +%s) > 604800 )) && continue
+              MATRIX=$(jq -c --arg t "$tag" '. + [{tag: $t}]' <<< "$MATRIX")
+          done
+"""
+
+
+def test_L135_several_nightly_lines_without_an_age_read_fires(tmp_path):
+    """The real defect: build-vllm.yml built `nightly` and `cu129-nightly` every time.
+    cu129-nightly froze on 2026-10-14, crashed on boot, blocked its QA cell, and the
+    blocked cell skipped the manifest merge for every cell -- nothing published."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _TWO_NIGHTLY_LINES)
+    assert _codes(repo, "L135")
+
+
+def test_L135_reading_each_lines_age_is_clean(tmp_path):
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _READS_AGE)
+    assert not _codes(repo, "L135")
+
+
+def test_L135_is_PER_STEP_not_per_file(tmp_path):
+    """A sibling step that reads `created` does not cover the loop that builds the lines."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _TWO_NIGHTLY_LINES + """      - name: Something else
+        run: |
+          jq -r '.created' config.json
+""")
+    assert _codes(repo, "L135")
+
+
+def test_L135_a_single_nightly_tag_is_out_of_scope(tmp_path):
+    """vllm-omni and sglang each build one upstream tag. There is no other line to fall
+    back to, so leaving it out is not an option this rule can ask for."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + """      - name: Handle nightly build
+        run: |
+          for tag in nightly; do
+              docker buildx imagetools inspect "vendor/thing:${tag}"
+          done
+""")
+    assert not _codes(repo, "L135")
+
+
+def test_L135_a_loop_over_release_variants_is_out_of_scope(tmp_path):
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + """      - name: Build matrix
+        run: |
+          for tag in v0.34.0 v0.34.0-cu129; do
+              docker buildx imagetools inspect "vendor/thing:${tag}"
+          done
+""")
+    assert not _codes(repo, "L135")
+
+
+def test_L135_mutation_the_real_workflow_without_its_age_read_fires(tmp_path):
+    """Mutation test on the shipped file: build-vllm.yml passes, and the same file with
+    the `created` read taken out fails."""
+    real = (Path(__file__).resolve().parents[3] / ".github/workflows/build-vllm.yml").read_text()
+    assert ".created" in real
+    repo = _wf(tmp_path, real, name="build-vllm.yml")
+    assert not _codes(repo, "L135")
+    mutated = "\n".join(l for l in real.splitlines() if ".created" not in l) + "\n"
+    repo2 = _wf(tmp_path / "m", mutated, name="build-vllm.yml")
+    assert _codes(repo2, "L135")
+
+
 # ---- L088: a test ships the sibling helper it reaches for ----
 
 
