@@ -2698,3 +2698,42 @@ published until a single commit was dispatched by hand as a custom tag.
   so there is no other line to fall back to. Lines upstream publishes but the list
   does not name (`cu135-nightly`) are not added. Which lines to build is our decision
   (ADR 0072, Option D).
+
+
+### Instances are listed through the paged v1 endpoint — **GATED (L136)**
+
+Vast retired the v0 instance collection, `GET /api/v0/instances/`, without notice. It has
+answered HTTP 410 `{"error": "deprecated_endpoint"}` since 2026-12-07 (first failed
+reaper sweep 20:06 UTC; the 19:41 sweep was the last to pass). Two callers broke:
+
+- `reap_orphans.py` died on its first call, every half-hour sweep, so nothing was reaped.
+  The workflow went red, but no orphan was destroyed while it did.
+- `test_template.py`'s startup poll asks the list for the port mapping and public IP once
+  the instance reports running. It reads through `_request_safe`, which treats an HTTP
+  error as a passing blip, so the 410 became `None` on every tick: no instance was ever
+  seen running with ports, each attempt idled to the poll timeout and was destroyed, and
+  the next offer was tried. A run ends as a launch failure after paying for every attempt.
+
+- The rule: list through `/api/v1/instances/`, sending `select_filters`, `order_by` and
+  `limit` as JSON query values. The server returns at most 25 rows a page; follow
+  `next_token`, sent back as `after_token`, to the last page. With no `select_cols` a row
+  carries the same fields the v0 list did (vast-cli `_fetch_all_instances_v1`, which made
+  this move on 2026-06-09).
+- A listing is all or nothing. A failed page, or running out of the page cap, is an
+  error: the reaper raises, and `VastAPI.list_instances(safe=True)` returns `None`, never
+  the pages read so far. `get_instance` reads "not in the list" as destroyed, and the
+  reaper would report a clean `reaped: 0` over orphans on pages it never read.
+- The per-instance paths, `/api/v0/instances/{id}/` and below (`ssh/`, destroy, the
+  status poll, the boot-time cert refresh), still serve (measured 2026-12-08) and stay on
+  v0. v1 has no `/{id}/` path (404). L136 matches the collection only: the full path with
+  nothing id-shaped after it, or a relative `/instances/` in a file that names a v0 base
+  URL. It scans `.py`, `.sh`, `.yml`/`.yaml` and Dockerfiles outside `docs/`, skipping `#`
+  comment lines.
+- Measured on a live instance (2026-12-08): a v1 row carries 110 fields, among them
+  `label`, `image_uuid`, `start_date`, `actual_status`, `public_ipaddr`, `jupyter_token`,
+  `disk_space` and the Docker-style `ports` mapping the startup poll reads.
+  `uptime_mins` is present but `null` on a running instance, so the reaper ages every
+  instance from `start_date`; that fallback in `_age_min` is load-bearing, not a corner
+  case. The fixed `get_instance` saw the instance running with its port mapping, the
+  reaper listed it as a candidate in its label scope, and its per-instance v0 destroy
+  removed it.
