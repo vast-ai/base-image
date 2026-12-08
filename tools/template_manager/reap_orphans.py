@@ -21,9 +21,21 @@ import os
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
-BASE_URL = "https://console.vast.ai/api/v0"
+BASE_URL = "https://console.vast.ai"
+
+# Vast retired the v0 collection, GET /api/v0/instances/, with HTTP 410 on 2026-12-07,
+# and every sweep died on it (L136). The list is v1 and paged: at most 25 rows a page,
+# the next page asked for by sending ``next_token`` back as ``after_token``. Destroy
+# stays on the per-instance /api/v0/instances/{id}/, which still serves.
+LIST_PATH = "/api/v1/instances/"
+_LIST_PAGE_SIZE = 25
+# A sweep that read only some pages would report a clean "reaped: 0" over the orphans
+# it never saw, so running out of pages is an error, not a short list. 200 pages is
+# 5000 instances, far beyond the QA account's.
+_MAX_LIST_PAGES = 200
 
 # The QA account is single-key and shared with concurrent QA runs, so the list
 # call can 429 (observed live on the gate). A */30 sweep that crashed on the
@@ -101,7 +113,7 @@ def destroy_instance(iid, key):
                  carries the message.
     """
     try:
-        _request("DELETE", f"/instances/{iid}/", key)
+        _request("DELETE", f"/api/v0/instances/{iid}/", key)
         return "reaped", None
     except urllib.error.HTTPError as e:
         if e.code == 404:
@@ -109,6 +121,24 @@ def destroy_instance(iid, key):
         return "failed", str(e)
     except urllib.error.URLError as e:
         return "failed", str(e)
+
+
+def list_instances(key):
+    """Every instance on the account, all pages, oldest id first. Raises rather than
+    return part of the list."""
+    params = {"select_filters": {}, "order_by": [{"col": "id", "dir": "asc"}],
+              "limit": _LIST_PAGE_SIZE}
+    rows = []
+    for _ in range(_MAX_LIST_PAGES):
+        query = urllib.parse.urlencode(
+            {k: v if isinstance(v, str) else json.dumps(v) for k, v in params.items()})
+        data = _request("GET", f"{LIST_PATH}?{query}", key)
+        rows.extend(data.get("instances") or [])
+        token = data.get("next_token")
+        if not token:
+            return rows
+        params["after_token"] = token
+    raise RuntimeError(f"instance list still paging after {_MAX_LIST_PAGES} pages")
 
 
 def _request(method, path, key, body=None):
@@ -216,7 +246,7 @@ def main():
               file=sys.stderr)
         sys.exit(1)
 
-    instances = _request("GET", "/instances/?owner=me", key).get("instances", [])
+    instances = list_instances(key)
     parts = []
     if args.label:
         parts.append(f"label prefix '{args.label}'")

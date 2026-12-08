@@ -353,6 +353,14 @@ class LogPanel:
 RETRYABLE_STATUS = frozenset((429, 502, 503, 504))
 MAX_API_RETRIES = 6
 
+# The instance LIST is v1 and paged: Vast retired GET /api/v0/instances/ with HTTP 410
+# on 2026-12-07 (L136). At most 25 rows a page; ``next_token`` comes back as
+# ``after_token`` for the next one. The per-instance /api/v0/instances/{id}/ paths
+# still serve and stay on v0.
+INSTANCE_LIST_PATH = "/api/v1/instances/"
+INSTANCE_LIST_PAGE_SIZE = 25
+MAX_INSTANCE_LIST_PAGES = 200
+
 
 def _retry_delay(retry_after, attempt):
     """Backoff for a retryable API response: honour a numeric ``Retry-After`` if
@@ -447,19 +455,44 @@ class VastAPI:
         except SystemExit:
             return {"success": False, "msg": "API error (see stderr)"}
 
+    def list_instances(self, safe=False):
+        """Every instance on the account, all pages of the v1 list.
+
+        All or nothing: with ``safe=True`` a failed page returns ``None``, never
+        the pages read so far, because ``get_instance`` reads "not in the list"
+        as destroyed. Running out of pages is the same failure.
+        """
+        request = self._request_safe if safe else self._request
+        query = {"select_filters": {}, "order_by": [{"col": "id", "dir": "asc"}],
+                 "limit": INSTANCE_LIST_PAGE_SIZE}
+        rows = []
+        for _ in range(MAX_INSTANCE_LIST_PAGES):
+            result = request("GET", INSTANCE_LIST_PATH, query=query)
+            if result is None:
+                return None
+            rows.extend(result.get("instances") or [])
+            token = result.get("next_token")
+            if not token:
+                return rows
+            query = {**query, "after_token": token}
+        reason = f"instance list still paging after {MAX_INSTANCE_LIST_PAGES} pages"
+        if safe:
+            return None
+        print(reason, file=sys.stderr)
+        emit_outcome("config_error", EXIT_CONFIG_ERROR, reason=reason)
+
     def get_instance(self, instance_id, safe=False):
-        """Fetch instance via list endpoint (has Docker-style port mappings).
+        """Fetch instance via the list (has Docker-style port mappings).
 
         Returns ``{}`` if the instance is not in the user's list (e.g.
         destroyed externally).  When ``safe=True``, transport/HTTP errors
         return ``None`` instead of exiting so callers in retry loops can
         distinguish a destroyed instance from a transient API blip.
         """
-        request = self._request_safe if safe else self._request
-        result = request("GET", "/api/v0/instances/", query={"owner": "me"})
-        if result is None:
+        instances = self.list_instances(safe=safe)
+        if instances is None:
             return None
-        for inst in result.get("instances", []):
+        for inst in instances:
             if inst.get("id") == instance_id:
                 return inst
         return {}

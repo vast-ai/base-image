@@ -6248,3 +6248,77 @@ def test_L130_reads_one_command_at_a_time_and_a_quoted_path(tmp_path, line):
 def test_L130_passes_a_constrained_install_and_what_is_not_an_install_there(tmp_path, line):
     assert not _codes(_l130_tree(tmp_path, script=line + "\n"), "L130")
 
+
+
+# ---- L136: the retired v0 instance-list endpoint ----
+
+
+def _src(tmp_path, rel, text):
+    f = tmp_path / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+    return tmp_path
+
+
+def _real_src(rel):
+    return (find_repo_root(Path(__file__).resolve().parent) / rel).read_text()
+
+
+def test_L136_mut_reaper_back_on_the_v0_list_fires(tmp_path):
+    """The real defect: the reaper listed through GET /api/v0/instances/, which has
+    answered 410 since 2026-12-07, and every sweep died before reaping anything."""
+    rel = "tools/template_manager/reap_orphans.py"
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L136")
+    mut = text.replace('"/api/v1/instances/"', '"/api/v0/instances/"')
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L136")
+
+
+def test_L136_mut_launcher_back_on_the_v0_list_fires(tmp_path):
+    """The same 410 in test_template.py's startup poll: swallowed as a transient blip on
+    every tick, so no QA instance was ever seen running with its ports."""
+    rel = "tools/template_manager/test_template.py"
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L136")
+    mut = text.replace('"/api/v1/instances/"', '"/api/v0/instances/"')
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L136")
+
+
+def test_L136_relative_path_under_a_v0_base_fires(tmp_path):
+    """The reaper's original shape: a v0 base URL plus a relative "/instances/?owner=me"."""
+    body = ('BASE_URL = "https://console.vast.ai/api/v0"\n'
+            '_request("GET", "/instances/?owner=me", key)\n')
+    assert _codes(_src(tmp_path, "tools/x/reap.py", body), "L136")
+
+
+def test_L136_shell_and_workflow_callers_fire(tmp_path):
+    _src(tmp_path, "scripts/list.sh", 'curl -s "https://console.vast.ai/api/v0/instances/?owner=me"\n')
+    _src(tmp_path, ".github/workflows/x.yml", "run: curl https://console.vast.ai/api/v0/instances/\n")
+    assert len(_codes(tmp_path, "L136")) == 2
+
+
+def test_L136_per_instance_v0_paths_are_out_of_scope(tmp_path):
+    """/api/v0/instances/{id}/ and below still serve (measured 2026-12-08); only the
+    collection was retired."""
+    body = ('api._request("GET", f"/api/v0/instances/{iid}/")\n'
+            'ATTACH = "/api/v0/instances/{id}/ssh/"\n'
+            'curl "https://console.vast.ai/api/v0/instances/${id}/"\n'
+            'case "$url" in */api/v0/instances/*) ;; esac\n')
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_relative_path_under_a_v1_base_is_clean(tmp_path):
+    body = ('BASE_URL = "https://console.vast.ai/api/v1"\n'
+            '_request("GET", "/instances/", key)\n')
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
+    body = "# Vast retired GET /api/v0/instances/ with HTTP 410 on 2026-12-07\nx = 1\n"
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_docs_are_out_of_scope(tmp_path):
+    assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")

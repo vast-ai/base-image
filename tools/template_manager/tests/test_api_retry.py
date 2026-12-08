@@ -37,7 +37,7 @@ def test_do_request_retries_429_then_succeeds(monkeypatch):
 
     monkeypatch.setattr(tt.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(tt.time, "sleep", lambda s: None)
-    out = tt.VastAPI("k")._do_request("GET", "/api/v0/instances/")
+    out = tt.VastAPI("k")._do_request("GET", "/api/v1/instances/")
     assert out == {"ok": True}
     assert n["c"] == 3          # two 429s retried, third succeeded
 
@@ -52,7 +52,7 @@ def test_do_request_non_retryable_raises_immediately(monkeypatch):
     monkeypatch.setattr(tt.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(tt.time, "sleep", lambda s: None)
     with pytest.raises(urllib.error.HTTPError):
-        tt.VastAPI("k")._do_request("GET", "/api/v0/instances/")
+        tt.VastAPI("k")._do_request("GET", "/api/v1/instances/")
     assert n["c"] == 1          # a 404 is not retried
 
 
@@ -66,7 +66,7 @@ def test_do_request_gives_up_after_max_retries(monkeypatch):
     monkeypatch.setattr(tt.urllib.request, "urlopen", fake_urlopen)
     monkeypatch.setattr(tt.time, "sleep", lambda s: None)
     with pytest.raises(urllib.error.HTTPError):
-        tt.VastAPI("k")._do_request("GET", "/api/v0/instances/")
+        tt.VastAPI("k")._do_request("GET", "/api/v1/instances/")
     assert n["c"] == tt.MAX_API_RETRIES + 1     # initial attempt + all retries, then raise
 
 
