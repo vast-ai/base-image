@@ -53,4 +53,9 @@ if [[ -f /etc/Caddyfile ]]; then
     exit $?
 else
     echo "Skipping Caddy startup - No config file was generated"
+    # Nothing to serve is not a failure. Exiting at once lands inside startsecs, which
+    # supervisor reports as FATAL; the other services' skip path pauses first and
+    # shows EXITED, so do the same here.
+    sleep 6
+    exit 0
 fi
