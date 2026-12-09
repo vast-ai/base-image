@@ -59,7 +59,7 @@ else
     # lands inside startsecs, which supervisor reports as FATAL; the other services'
     # skip path pauses first and shows EXITED, so do the same for that case.
     if [[ -z "${PORTAL_CONFIG:-}" ]] && \
-       [[ "$(grep -vE '^[[:space:]]*(#|$)' /etc/portal.yaml 2>/dev/null | tr -d '[:space:]')" == "applications:{}" ]]; then
+       [[ "$(cat /etc/portal.yaml 2>/dev/null)" == "applications: {}" ]]; then
         sleep 6
         exit 0
     fi
