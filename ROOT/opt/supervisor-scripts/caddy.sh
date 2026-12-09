@@ -53,9 +53,16 @@ if [[ -f /etc/Caddyfile ]]; then
     exit $?
 else
     echo "Skipping Caddy startup - No config file was generated"
-    # Nothing to serve is not a failure. Exiting at once lands inside startsecs, which
-    # supervisor reports as FATAL; the other services' skip path pauses first and
-    # shows EXITED, so do the same here.
-    sleep 6
-    exit 0
+    # Nothing to serve is not a failure, but a config that failed to generate is, and
+    # both end up here. Only the first gets a clean exit: no PORTAL_CONFIG, and a
+    # portal.yaml that is exactly the empty placeholder written above. Exiting at once
+    # lands inside startsecs, which supervisor reports as FATAL; the other services'
+    # skip path pauses first and shows EXITED, so do the same for that case.
+    if [[ -z "${PORTAL_CONFIG:-}" ]] && \
+       [[ "$(grep -vE '^[[:space:]]*(#|$)' /etc/portal.yaml 2>/dev/null | tr -d '[:space:]')" == "applications:{}" ]]; then
+        sleep 6
+        exit 0
+    fi
+    echo "ERROR: apps are configured but no Caddyfile was generated" >&2
+    exit 1
 fi
