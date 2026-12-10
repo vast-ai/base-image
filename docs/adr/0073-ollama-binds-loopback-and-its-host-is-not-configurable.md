@@ -46,30 +46,52 @@ routes to localhost for the same reason.
    rounds each found more spellings of an all-interfaces address that the stage and the lint
    rule let through. A list of forbidden values has to match Ollama's parser exactly and keep
    matching it across upstream releases; a miss is an unauthenticated public API.
-4. **Ignore the host, keep the port (chosen).**
+4. **Ignore the host and keep the port at runtime, and have the linter check that every
+   assignment of the variable in the image is a loopback value.** Built second. The runtime
+   half is kept. The lint half was rejected after five review rounds each produced another
+   shell string that passed it: a space inside quotes, a substituted port, `+=`, `printf -v`,
+   a nameref. A pattern over shell text cannot decide what a word expands to, and an
+   independent design review found the same and more. It also found that the checks actually
+   carrying the guarantee, that the launcher corrects the value before starting the server,
+   were weaker than the value check: a line inserted between the two, a second start later
+   in the file, or an emptied normaliser all passed.
+5. **A wrapper program that normalises and then execs the server.** Leaves nothing between
+   the two by construction. Not chosen: with the normaliser pinned and nothing allowed
+   between it and the server line, it adds protection only against image content written to
+   defeat the launcher, at the cost of changing how both live-tested images start Ollama.
+6. **Ignore the host and keep the port at runtime, and have the linter check structure
+   (chosen).**
 
 ## Decision
 
-On an image that runs `ollama serve`:
+On an image that runs Ollama:
 
-- The Dockerfile's final stage sets `ENV OLLAMA_HOST=127.0.0.1:<port>`, overriding upstream.
-- One sourced file per image, `ollama-loopback.sh`, reads `OLLAMA_HOST`, keeps only its port
-  (falling back to the image's default port when there is none or it is not a number), and
-  exports `127.0.0.1:<port>`. It does not inspect the host.
-- The boot stage sources it. The launcher sources it again, after its last environment load
-  and immediately before `ollama serve`, because `/etc/environment` and the workspace
-  `.env` are loaded there and either can carry a different value.
-- Nothing in the Dockerfile or the overlay assigns or defaults `OLLAMA_HOST` to a value that
-  does not begin with a loopback address.
+- The Dockerfile's final stage sets `ENV OLLAMA_HOST=127.0.0.1:<port>`, once, as a literal,
+  overriding upstream. The name appears in no other Dockerfile instruction.
+- The image ships one sourced file, `/opt/instance-tools/lib/ollama-loopback.sh`. It reads
+  `OLLAMA_HOST`, keeps only its port (falling back to the image's default when there is
+  none or it is outside 1 to 65535), and exports `127.0.0.1:<port>` and `OLLAMA_PORT`. It
+  does not inspect the host. If it cannot set the variable it returns failure.
+- The launcher starts the server with a pinned pair of lines: it sources that file with
+  `|| exit 1`, and the next statement is `ollama serve`. Nothing runs between them, so
+  whatever reached the launcher from the launch environment, `/etc/environment` or the
+  workspace `.env` is corrected, and nothing else in the image can decide the bind. The
+  boot stage sources the file as well, for the port.
+- No other code line in the image's overlay names `OLLAMA_HOST`. Other scripts use
+  `OLLAMA_PORT`.
 
-Linter rule L138 enforces the Dockerfile value, the launcher's ordering and the
-assignment rule on any image whose overlay runs `ollama serve`, with mutation tests on
-both real images, and a test runs both real normalisers over the spellings above.
+Linter rule L138 enforces all four on any image whose overlay starts Ollama, whose
+Dockerfile takes Ollama from upstream, or that ships the file. It holds the file's exact
+text, with only the default port varying, and requires that port to equal the ENV port. It
+reads no assignment's value: it checks one literal, one file, one pair of lines, and where
+a name appears. Mutation tests break each of those on both real images, and a test runs
+both real copies of the file over the spellings above.
 
 ## Binding conditions
 
-1. The rule states what is allowed, not what is forbidden. A change that reintroduces a list
-   of public addresses to reject reopens option 3.
+1. The rule states what is allowed, not what is forbidden, and it checks structure, not
+   values. A change that reintroduces a list of public addresses to reject reopens option
+   3; one that reintroduces judging what an assignment evaluates to reopens option 4.
 2. The image environment is loopback before any boot stage runs. The boot stage is the
    second line, for a value set at launch.
 3. No environment variable, template setting or flag on these images binds Ollama to
@@ -77,10 +99,18 @@ both real images, and a test runs both real normalisers over the spellings above
    authenticated proxy, not by an exception here.
 4. **The guarantee covers every start of Ollama by the image's own launcher.** It holds for
    the image environment, a value set at launch, and a value that reaches the launcher later
-   from `/etc/environment` or `$WORKSPACE/.env`. It was first drawn at the end of the first
-   boot; review showed the launcher's own environment load could undo the boot stage, and
-   normalising there costs one line. Beyond the launcher the renter is on their own: running
-   `ollama serve` by hand, or editing the launcher or the normaliser, is their change.
+   from `/etc/environment` or `$WORKSPACE/.env`. Beyond the launcher the renter is on their
+   own: running `ollama serve` by hand, or editing the launcher or the normaliser, is their
+   change.
+5. **The lint guards against honest regression in what the image ships.** Anything that
+   changes the bind must either name `OLLAMA_HOST`, which is allowed in two pinned places,
+   or sit beside the server line, which is pinned. Shell written to hide the name (`eval`,
+   a constructed variable name, a renamed binary) is a matter for review, not for the rule.
+   A string that gets past the fourth check is a missed tripwire, not a public API, because
+   the pinned pair still decides the bind.
+6. **The live test is the correctness check.** The lint is a fast gate (ADR 0001). The
+   proof is an instance launched with a public `OLLAMA_HOST` on which Ollama's listener is
+   `127.0.0.1` only.
 
 ## Consequences
 
@@ -94,7 +124,14 @@ both real images, and a test runs both real normalisers over the spellings above
   on a mapped port, now gets loopback and must go through Caddy. The port they set is still
   honoured. The READMEs and the agent guide say this.
 - A scheme in `OLLAMA_HOST` is dropped, since the exported value is always `host:port`.
-- An image added later that runs `ollama serve` fails the lint until it does the same.
+- An image added later that runs Ollama fails the lint until it ships the same file and
+  the same pair of lines.
+- **Accepted: the launcher's shape is fixed.** A different way of starting Ollama, or a
+  change to the normaliser, needs the linter changed with it. Other overlay scripts cannot
+  read `OLLAMA_HOST`; they use `OLLAMA_PORT`.
+- A provisioning script in this repo that installs and starts Ollama on a base image is not
+  an image and is outside this record. It honours whatever `OLLAMA_HOST` is set and needs
+  its own decision.
 - Open WebUI, the Model UI and the supervisor readiness checks already reach Ollama over
   localhost, so they are unaffected. This is confirmed by the image builds and their
   automated tests, not by this record.

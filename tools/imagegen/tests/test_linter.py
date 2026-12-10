@@ -1850,6 +1850,8 @@ _RULES_PATH_PLACEHOLDERS = {
 _RULES_BUILD_TIME_PATHS = {
     "/opt/sys-venv": "tools/convert-non-vast-image.sh",
     "/opt/sys-venv/shim": "tools/convert-non-vast-image.sh",
+    # Shipped by an image's own overlay, not the shared one: the launcher that sources it.
+    "/opt/instance-tools/lib/ollama-loopback.sh": "external/ollama/ROOT/opt/supervisor-scripts/ollama.sh",
 }
 
 
@@ -6324,7 +6326,16 @@ def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
 
 
-# ---- L138: an image that runs Ollama binds it to loopback, host not configurable (ADR 0073) ----
+# ---- L138: an image that runs Ollama binds it to loopback, by structure (ADR 0073) ----
+#
+# The rule reads no assignment's value. It checks one literal ENV, one pinned file, one
+# pinned pair of lines, and where the name OLLAMA_HOST appears. Each mutation below breaks
+# one of those on a real image.
+
+_OLLAMA_IMAGES = [("ollama", "11434"), ("openwebui", "21434")]
+_SRC = ". /opt/instance-tools/lib/ollama-loopback.sh || exit 1\n"
+_SERVE = "ollama serve ${OLLAMA_ARGS:-} 2>&1 &\n"
+
 
 def _ollama_copy(tmp_path, name):
     """A real Ollama image copied aside, so its Dockerfile and overlay can be corrupted."""
@@ -6334,55 +6345,49 @@ def _ollama_copy(tmp_path, name):
     return repo, replace(img, dir=d, dockerfile=d / "Dockerfile", root=d / "ROOT")
 
 
-@pytest.mark.parametrize("name", ["ollama", "openwebui"])
-def test_L138_real_ollama_images_are_clean(name):
+def _launcher(img):
+    return img.root / "opt/supervisor-scripts/ollama.sh"
+
+
+def _edit(path, old, new):
+    text = path.read_text()
+    assert old in text, (path, old)
+    path.write_text(text.replace(old, new))
+
+
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_L138_real_ollama_images_are_clean(name, port):
     repo, img = _real(name)
     assert "L138" not in errs(img, repo)
 
 
-@pytest.mark.parametrize("name", ["ollama", "openwebui"])
-def test_mut_L138_real_image_without_the_loopback_env_fires(tmp_path, name):
+# -- 1. the Dockerfile ENV --
+
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_real_image_without_the_loopback_env_fires(tmp_path, name, port):
     """The real defect: upstream bakes OLLAMA_HOST=0.0.0.0:11434 and only a boot stage corrected it."""
     repo, img = _ollama_copy(tmp_path, name)
     text = re.sub(r"^ENV OLLAMA_HOST=.*\n", "", img.text, flags=re.M)
-    assert text != img.text and has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
+    assert text != img.text and has(replace(img, text=text), repo, "L138", "exactly once; found 0")
 
 
-@pytest.mark.parametrize("value", ["0.0.0.0:11434", "http://127.0.0.1:11434", "10.1.2.3:11434", "::"])
-def test_mut_L138_an_env_value_that_is_not_plain_loopback_fires(tmp_path, value):
+@pytest.mark.parametrize("value", ["0.0.0.0:11434", "http://127.0.0.1:11434", "localhost:11434", "127.0.0.1",
+                                   "127.0.0.1:0", "127.0.0.1:65536", "127.0.0.1:${PORT}", '"127.0.0.1 ://0.0.0.0:11434"'])
+def test_mut_L138_an_env_value_that_is_not_the_literal_fires(tmp_path, value):
     repo, img = _ollama_copy(tmp_path, "ollama")
     text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434", f"ENV OLLAMA_HOST={value}")
-    assert text != img.text and has(replace(img, text=text), repo, "L138", "not a loopback address")
+    assert text != img.text and has(replace(img, text=text), repo, "L138", "is not the literal")
 
 
-# The first is what openwebui shipped. The rest are spellings Ollama accepts for an
-# all-interfaces bind, found one review round at a time while the rule still listed
-# forbidden values; the rule now passes only what begins with a loopback address.
-@pytest.mark.parametrize("line", [
-    "export OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}",
-    "export OLLAMA_HOST=${OLLAMA_HOST:-http://0.0.0.0:21434}",
-    "export OLLAMA_HOST=${OLLAMA_HOST:-[::]:21434}",
-    "export OLLAMA_HOST=${OLLAMA_HOST:-::}",
-    "export OLLAMA_HOST='::'",
-    'OLLAMA_HOST="0.0.0.0:"',
-    'export OLLAMA_HOST="$SOME_OTHER_VARIABLE"',
-    "OLLAMA_HOST=127.0.0.10:21434",
-    "OLLAMA_HOST=localhost://0.0.0.0:21434",
-    "OLLAMA_HOST=localhost-other.example:21434",
-    "OLLAMA_HOST=localhost:21434://0.0.0.0:21434",
-    'OLLAMA_HOST="localhost"://0.0.0.0:21434',
+@pytest.mark.parametrize("extra", [
+    "ENV FOO=1 \\\n    OLLAMA_HOST=0.0.0.0:11434",                       # a later, continued ENV
+    "ARG OLLAMA_HOST=0.0.0.0:11434",
+    "RUN echo OLLAMA_HOST=0.0.0.0:11434 >> /etc/environment",
+    "RUN cat >> /etc/environment <<'EOF'\nOLLAMA_HOST=0.0.0.0:11434\nEOF",  # heredoc data counts
 ])
-def test_mut_L138_real_stage_setting_anything_but_loopback_fires(tmp_path, line):
-    repo, img = _ollama_copy(tmp_path, "openwebui")
-    stage = img.root / "etc/vast_boot.d/05-openwebui-env.sh"
-    stage.write_text(stage.read_text() + "\n" + line + "\n")
-    assert has(img, repo, "L138", "does not begin with a loopback")
-
-
-def test_mut_L138_a_later_continued_env_overriding_loopback_fires(tmp_path):
+def test_mut_L138_the_name_anywhere_else_in_the_dockerfile_fires(tmp_path, extra):
     repo, img = _ollama_copy(tmp_path, "ollama")
-    text = img.text + "\nENV FOO=1 \\\n    OLLAMA_HOST=0.0.0.0:11434\n"
-    assert has(replace(img, text=text), repo, "L138", "not a loopback address")
+    assert "L138" in errs(replace(img, text=img.text + "\n" + extra + "\n"), repo)
 
 
 def test_mut_L138_a_builder_stage_env_does_not_count_for_the_final_stage(tmp_path):
@@ -6390,17 +6395,134 @@ def test_mut_L138_a_builder_stage_env_does_not_count_for_the_final_stage(tmp_pat
     repo, img = _ollama_copy(tmp_path, "ollama")
     text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434\n", "") + "\n"
     text = "FROM scratch AS early\nENV OLLAMA_HOST=127.0.0.1:11434\n" + text.replace("\nFROM ", "\nfrom ")
-    assert has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
+    assert has(replace(img, text=text), repo, "L138", "exactly once; found 0")
 
 
-def test_L138_loopback_assignments_reads_and_heredoc_data_do_not_fire(tmp_path):
+# -- 2. the pinned normaliser --
+
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_L138_real_normaliser_is_the_pinned_text(name, port):
+    repo, img = _real(name)
+    assert (img.root / L._OLLAMA_NORMALISER_REL).read_text() == L._OLLAMA_NORMALISER_CANON.replace("@PORT@", port)
+
+
+@pytest.mark.parametrize("old,new", [
+    ('export OLLAMA_HOST="127.0.0.1:${_ollama_port}"', 'export OLLAMA_HOST="0.0.0.0:${_ollama_port}"'),
+    ("    return 1\n", "    return 0\n"),                                   # no longer fails closed
+    ("(( _ollama_port > 65535 ))", "false"),                                # port range dropped
+    ("_ollama_port=11434\n", "_ollama_port=21434\n"),                       # default no longer the ENV port
+])
+def test_mut_L138_real_normaliser_edited_fires(tmp_path, old, new):
     repo, img = _ollama_copy(tmp_path, "ollama")
-    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434\n", "ENV FOO=1 \\\n    OLLAMA_HOST=127.0.0.1:11434\n")
-    text += "\nRUN cat > /tmp/notes <<'EOF'\nOLLAMA_HOST=0.0.0.0 is what upstream ships\nEOF\n"
+    _edit(img.root / L._OLLAMA_NORMALISER_REL, old, new)
+    assert has(img, repo, "L138", "differs from the pinned text")
+
+
+def test_mut_L138_real_normaliser_missing_or_emptied_fires(tmp_path):
+    repo, img = _ollama_copy(tmp_path, "openwebui")
+    (img.root / L._OLLAMA_NORMALISER_REL).write_text("")
+    assert has(img, repo, "L138", "differs from the pinned text")
+    (img.root / L._OLLAMA_NORMALISER_REL).unlink()
+    assert has(img, repo, "L138", "missing")
+
+
+# -- 3. the pinned pair: source line, then the serve line, nothing between --
+
+# Every string an earlier, value-checking form of this rule let through, placed where it
+# would decide the bind: between the normaliser and the server.
+@pytest.mark.parametrize("line", [
+    'export OLLAMA_HOST="127.0.0.1 ://0.0.0.0:21434"',
+    'OLLAMA_HOST="127.0.0.1:${PORT}"',
+    "export OLLAMA_HOST=}://0.0.0.0:11434",
+    'OLLAMA_HOST+="://0.0.0.0:11434"',
+    "printf -v OLLAMA_HOST %s 0.0.0.0:11434",
+    "read -r OLLAMA_HOST <<< 0.0.0.0:11434",
+    "declare -n h=OLLAMA_HOST; h=0.0.0.0:11434",
+    'eval "OLLAMA_""HOST=0.0.0.0:11434"',
+    ". /opt/instance-tools/lib/extra.sh",
+    '. "${utils}/environment.sh"',
+])
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_anything_between_the_normaliser_and_the_server_fires(tmp_path, name, port, line):
+    repo, img = _ollama_copy(tmp_path, name)
+    _edit(_launcher(img), _SRC + _SERVE, _SRC + line + "\n" + _SERVE)
+    assert has(img, repo, "L138", "the statement before `ollama serve`")
+
+
+@pytest.mark.parametrize("src", [
+    "",                                                            # removed
+    ". /opt/instance-tools/lib/ollama-loopback.sh\n",              # no longer fails closed
+    ". /tmp/ollama-loopback.sh.disabled || exit 1\n",
+    "if false; then . /opt/instance-tools/lib/ollama-loopback.sh || exit 1; fi\n",
+    "  . /opt/instance-tools/lib/ollama-loopback.sh || exit 1\n",  # indented: inside something
+])
+def test_mut_L138_a_source_line_that_is_not_the_exact_one_fires(tmp_path, src):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    _edit(_launcher(img), _SRC + _SERVE, src + _SERVE)
+    assert has(img, repo, "L138", "the statement before `ollama serve`")
+
+
+@pytest.mark.parametrize("serve", [
+    "OLLAMA_HOST=0.0.0.0:11434 ollama serve ${OLLAMA_ARGS:-} 2>&1 &",
+    "env OLLAMA_HOST=0.0.0.0:11434 ollama serve ${OLLAMA_ARGS:-} 2>&1 &",
+    "ollama start ${OLLAMA_ARGS:-} 2>&1 &",
+    "    ollama serve ${OLLAMA_ARGS:-} 2>&1 &",
+    'ollama "serve" 2>&1 &',
+])
+def test_mut_L138_a_serve_line_that_is_not_the_exact_one_fires(tmp_path, serve):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    _edit(_launcher(img), _SERVE, serve + "\n")
+    assert has(img, repo, "L138", "a line other than exactly")
+
+
+def test_mut_L138_a_second_server_start_later_in_the_launcher_fires(tmp_path):
+    """Only the first start used to be checked; a restart after a fresh environment load was not."""
+    repo, img = _ollama_copy(tmp_path, "openwebui")
+    _launcher(img).write_text(_launcher(img).read_text() + '\n. "${utils}/environment.sh"\n' + _SERVE)
+    assert has(img, repo, "L138", "the statement before `ollama serve`")
+
+
+@pytest.mark.parametrize("rel,body", [
+    ("opt/start_ollama.py", "import os\nos.system('ollama serve')\n"),
+    ("etc/supervisor/conf.d/ollama2.conf", "[program:ollama2]\ncommand=ollama serve\n"),
+    ("usr/local/bin/run-ollama", "#!/bin/bash\nollama start\n"),
+])
+def test_mut_L138_a_server_started_from_any_other_file_fires(tmp_path, rel, body):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    (img.root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (img.root / rel).write_text(body)
+    assert has(img, repo, "L138", "a line other than exactly")
+
+
+def test_mut_L138_an_ollama_image_whose_overlay_never_starts_it_fires(tmp_path):
+    """Upstream's own ENTRYPOINT would start it, with upstream's bind."""
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    _edit(_launcher(img), _SRC + _SERVE, "")
+    assert has(img, repo, "L138", "started only by the image's own launcher")
+
+
+# -- 4. the tripwire: the name appears nowhere else in the overlay --
+
+@pytest.mark.parametrize("rel,line", [
+    ("etc/vast_boot.d/05-ollama-env.sh", "export OLLAMA_HOST=127.0.0.1:11434"),
+    ("etc/vast_boot.d/05-ollama-env.sh", 'echo "bind is $OLLAMA_HOST"'),
+    ("opt/supervisor-scripts/ollama.sh", "OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:11434}"),
+    ("etc/extra.env", "OLLAMA_HOST=0.0.0.0:11434"),
+])
+def test_mut_L138_the_name_in_any_other_overlay_code_line_fires(tmp_path, rel, line):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    p = img.root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text((p.read_text() if p.exists() else "") + "\n" + line + "\n")
+    assert has(img, repo, "L138", "names `OLLAMA_HOST`")
+
+
+def test_L138_comments_and_markdown_may_name_the_variable(tmp_path):
+    repo, img = _ollama_copy(tmp_path, "ollama")
     stage = img.root / "etc/vast_boot.d/05-ollama-env.sh"
-    stage.write_text(stage.read_text() + '\nOLLAMA_HOST="localhost:${p}"\nx="${OLLAMA_HOST:-}"\n'
-                     '[[ "$OLLAMA_HOST" == 0.0.0.0 ]] && echo "$OLLAMA_HOST=0.0.0.0"\n')
-    assert text != img.text and "L138" not in errs(replace(img, text=text), repo)
+    stage.write_text(stage.read_text() + "\n# OLLAMA_HOST is forced to loopback; `ollama serve` binds there\n")
+    (img.root / "etc/notes.md").write_text("Set OLLAMA_HOST=0.0.0.0 and run `ollama serve` at your own risk.\n")
+    assert "L138" not in errs(img, repo)
 
 
 def test_L138_leaves_images_without_ollama_alone():
@@ -6408,45 +6530,32 @@ def test_L138_leaves_images_without_ollama_alone():
     assert "L138" not in errs(replace(img, text=img.text + "\nENV OLLAMA_HOST=0.0.0.0:11434\n"), repo)
 
 
-@pytest.mark.parametrize("name", ["ollama", "openwebui"])
-def test_mut_L138_real_launcher_that_does_not_normalise_before_serving_fires(tmp_path, name):
-    """The launcher reloads /etc/environment and the workspace .env; either can carry a public value."""
-    repo, img = _ollama_copy(tmp_path, name)
-    launcher = img.root / "opt/supervisor-scripts/ollama.sh"
-    text = launcher.read_text()
-    launcher.write_text(text.replace(". /opt/instance-tools/lib/ollama-loopback.sh\n", ""))
-    assert has(img, repo, "L138", "after its last environment load")
+# -- the normaliser's behaviour, run for real --
 
-
-def test_mut_L138_real_launcher_normalising_before_its_environment_load_fires(tmp_path):
-    repo, img = _ollama_copy(tmp_path, "ollama")
-    launcher = img.root / "opt/supervisor-scripts/ollama.sh"
-    text = launcher.read_text().replace(". /opt/instance-tools/lib/ollama-loopback.sh\n", "")
-    load = '. "${utils}/environment.sh"\n'
-    assert load in text
-    launcher.write_text(text.replace(load, ". /opt/instance-tools/lib/ollama-loopback.sh\n" + load))
-    assert has(img, repo, "L138", "after its last environment load")
-
-
-@pytest.mark.parametrize("name,port", [("ollama", "11434"), ("openwebui", "21434")])
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
 @pytest.mark.parametrize("given,want", [
     ("", "{p}"), ("0.0.0.0", "{p}"), ("0.0.0.0:", "{p}"), ("0.0.0.0:9999", "9999"),
     ("0.0.0.0:9999/api", "9999"), ("0.0.0.0:9999 ", "9999"), ("::", "{p}"), ("::1", "{p}"),
     ("[::]:9999", "9999"), ("http://0.0.0.0:9999", "9999"), ("https://0.0.0.0", "{p}"),
     ("10.1.2.3:9999", "9999"), ("example.com", "{p}"), ("0.0.0.0:abc", "{p}"),
+    ("0.0.0.0:0", "{p}"), ("0.0.0.0:65535", "65535"), ("0.0.0.0:65536", "{p}"), ("0.0.0.0:08080", "{p}"),
+    ("11434://0.0.0.0:11434", "11434"), ("127.0.0.1 ://0.0.0.0:21434", "21434"),
 ])
 def test_L138_real_normaliser_always_exports_loopback_and_keeps_only_the_port(name, port, given, want):
     """ADR 0073: whatever OLLAMA_HOST arrives as, the image's real normaliser exports 127.0.0.1:<port>."""
     repo, img = _real(name)
-    lib = img.root / "opt/instance-tools/lib/ollama-loopback.sh"
-    r = subprocess.run(["bash", "-c", f'. "{lib}"; printf %s "$OLLAMA_HOST $OLLAMA_PORT"'],
+    lib = img.root / L._OLLAMA_NORMALISER_REL
+    r = subprocess.run(["bash", "-c", f'. "{lib}" || exit 9; printf %s "$OLLAMA_HOST $OLLAMA_PORT"'],
                        env={"PATH": os.environ["PATH"], "OLLAMA_HOST": given}, capture_output=True, text=True)
     p = want.format(p=port)
-    assert r.stdout == f"127.0.0.1:{p} {p}"
+    assert (r.returncode, r.stdout) == (0, f"127.0.0.1:{p} {p}")
 
 
-@pytest.mark.parametrize("name", ["ollama", "openwebui"])
-def test_L138_real_boot_stage_and_launcher_both_source_the_normaliser(name):
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_L138_real_normaliser_fails_closed_when_it_cannot_set_the_variable(name, port):
+    """A read-only variable keeps its value through `export`; the launcher must then not start the server."""
     repo, img = _real(name)
-    for rel in (f"etc/vast_boot.d/05-{name}-env.sh", "opt/supervisor-scripts/ollama.sh"):
-        assert ". /opt/instance-tools/lib/ollama-loopback.sh\n" in (img.root / rel).read_text(), rel
+    lib = img.root / L._OLLAMA_NORMALISER_REL
+    r = subprocess.run(["bash", "-c", f'readonly OLLAMA_HOST=0.0.0.0:1; . "{lib}" || exit 9; echo started'],
+                       env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+    assert r.returncode == 9 and "started" not in r.stdout and "FATAL" in r.stderr

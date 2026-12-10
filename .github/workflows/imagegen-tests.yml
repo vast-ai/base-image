@@ -26,6 +26,11 @@ on:
       # test there must run the rule that governs it.
       - "derivatives/**/ROOT/opt/instance-tools/tests/**"
       - "external/**/ROOT/opt/instance-tools/tests/**"
+      # L138 pins an external image's Ollama launcher, its loopback normaliser and the
+      # boot stage that sources it. A PR that edits only those must still run the rule.
+      - "external/**/ROOT/opt/supervisor-scripts/**"
+      - "external/**/ROOT/opt/instance-tools/lib/**"
+      - "external/**/ROOT/etc/vast_boot.d/**"
       # test_caddy_localhost_ports_sh.py holds the per-image copies of
       # 05-caddy-localhost-ports.sh identical and checks each declared port against
       # the image's launcher, Dockerfile and default PORTAL_CONFIG (ADR 0043). A PR
@@ -93,6 +98,11 @@ on:
       # test there must run the rule that governs it.
       - "derivatives/**/ROOT/opt/instance-tools/tests/**"
       - "external/**/ROOT/opt/instance-tools/tests/**"
+      # L138 pins an external image's Ollama launcher, its loopback normaliser and the
+      # boot stage that sources it. A PR that edits only those must still run the rule.
+      - "external/**/ROOT/opt/supervisor-scripts/**"
+      - "external/**/ROOT/opt/instance-tools/lib/**"
+      - "external/**/ROOT/etc/vast_boot.d/**"
       # test_caddy_localhost_ports_sh.py holds the per-image copies of
       # 05-caddy-localhost-ports.sh identical and checks each declared port against
       # the image's launcher, Dockerfile and default PORTAL_CONFIG (ADR 0043). A PR

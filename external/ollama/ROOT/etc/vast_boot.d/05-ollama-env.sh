@@ -15,8 +15,8 @@ export OLLAMA_MODEL="$MODEL_NAME"
 # authenticated Caddy edge, which proxies external 21434 -> internal 11434 over localhost.
 # The upstream image bakes `ENV OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`; a public
 # bind would leave the API reachable unauthenticated, bypassing Caddy token auth.
-# The host part of OLLAMA_HOST is not configurable (ADR 0073): only its port is kept. The
-# launcher sources the same file again just before `ollama serve`.
+# The bind host is not configurable (ADR 0073): only the port is kept. The launcher sources
+# the same file again directly before it starts the server, which is what decides the bind.
 . /opt/instance-tools/lib/ollama-loopback.sh
 
 # Model UI connects to the Ollama API

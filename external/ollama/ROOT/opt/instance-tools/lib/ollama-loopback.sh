@@ -6,9 +6,12 @@
 # and the bind is 127.0.0.1. Nothing here tries to recognise a public address; Ollama
 # accepts too many spellings of one.
 #
-# Sourced by the boot stage, and again by the launcher after its last environment load and
-# immediately before `ollama serve`, so a value that arrives later from /etc/environment or
-# the workspace .env is corrected too (L138).
+# The launcher sources this directly before it starts the server, so a value that arrives
+# from the launch environment, /etc/environment or the workspace .env is corrected. The
+# boot stage sources it too, for the port.
+#
+# This file is pinned: the linter holds its exact text and only the default port differs
+# between images (L138). Change both together.
 _ollama_addr="${OLLAMA_HOST:-}"
 _ollama_addr="${_ollama_addr#*://}"          # scheme
 _ollama_addr="${_ollama_addr%%/*}"           # path
@@ -19,7 +22,16 @@ case "$_ollama_addr" in
     *:*:*) ;;                                       # bare IPv6, which carries no port
     *:*)   _ollama_port="${_ollama_addr##*:}" ;;    # host:port
 esac
-[[ "$_ollama_port" =~ ^[0-9]{1,5}$ ]] || _ollama_port=11434
+if ! [[ "$_ollama_port" =~ ^[1-9][0-9]{0,4}$ ]] || (( _ollama_port > 65535 )); then
+    _ollama_port=11434
+fi
 export OLLAMA_HOST="127.0.0.1:${_ollama_port}"
 export OLLAMA_PORT="${_ollama_port}"
+# Fail closed. The exports above do not take effect on a variable something earlier made
+# read-only, and the caller must not start the server on whatever value that left behind.
+if [[ "${OLLAMA_HOST:-}" != "127.0.0.1:${_ollama_port}" || "${OLLAMA_PORT:-}" != "${_ollama_port}" ]]; then
+    echo "FATAL: could not set OLLAMA_HOST to 127.0.0.1:${_ollama_port}; refusing to continue" >&2
+    unset _ollama_addr _ollama_port
+    return 1
+fi
 unset _ollama_addr _ollama_port

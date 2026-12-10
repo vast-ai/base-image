@@ -2627,24 +2627,28 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
 - Ollama's API has no authentication. It is reached through Caddy only, which proxies to it
   over localhost.
 - Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`. The image's
-  Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage.
+  Dockerfile overrides it with one literal `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final
+  stage, and names the variable nowhere else.
 - One sourced file per image, `/opt/instance-tools/lib/ollama-loopback.sh`, takes only the
   port from whatever `OLLAMA_HOST` holds and exports `127.0.0.1:<port>` and `OLLAMA_PORT`.
-  It does not try to recognise a public address. An operator can move the port; no value
-  binds Ollama anywhere but loopback.
-- The boot stage sources it, and the launcher sources it again after its last environment
-  load and directly before `ollama serve`, so a value arriving from `/etc/environment` or
-  `$WORKSPACE/.env` is corrected too. The guarantee covers every start by the image's own
-  launcher; running `ollama serve` by hand or editing the launcher is the renter's change.
-- A boot stage alone is not enough: a start that skips the stage, or a boot that loads a
-  saved `/etc/environment` over the stage's result, would serve the API on every interface
-  if the image environment were still upstream's. Found 2026-12-10 on `ollama` (image
-  environment uncorrected) and `openwebui` (boot stage defaulted to `0.0.0.0:21434`).
-- Every assignment or default of `OLLAMA_HOST` in the Dockerfile or the overlay begins with
-  a loopback address. The rule lists what is allowed: a list of forbidden spellings was
-  tried first and missed `http://0.0.0.0`, `[::]`, bare `::`, an empty port and a trailing
-  path, all of which Ollama accepts (L138; mutation tests on both real images and launchers, and
-  a test that runs both real normalisers).
+  It does not try to recognise a public address, and it returns failure if it cannot set
+  the variable. The linter holds its exact text; only the default port differs between
+  images, and it equals the ENV port.
+- The launcher starts the server with a pinned pair: `. /opt/instance-tools/lib/ollama-loopback.sh || exit 1`
+  and, as the very next statement, `ollama serve ${OLLAMA_ARGS:-} 2>&1 &`. Nothing runs
+  between them, so a value from the launch environment, `/etc/environment` or
+  `$WORKSPACE/.env` is corrected and nothing else in the image decides the bind. Every line
+  in the overlay that starts Ollama, in a file of any type, must be that pair.
+- No other code line in the overlay names `OLLAMA_HOST`; scripts use `OLLAMA_PORT`. This is
+  a tripwire for accidental edits, not the guarantee.
+- The rule reads no assignment's value. A value-checking form was tried and five review
+  rounds each found another shell string that passed it. It guards against honest
+  regression in what the image ships; shell written to hide the name is a review matter,
+  and a renter who runs `ollama serve` by hand or edits the launcher is on their own.
+- Found 2026-12-10 on `ollama` (image environment uncorrected) and `openwebui` (boot stage
+  defaulted to `0.0.0.0:21434`). L138 has mutation tests for each obligation on both real
+  images, and a test runs both real copies of the file. The live check is an instance
+  launched with a public `OLLAMA_HOST` on which the listener is `127.0.0.1` only.
 
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 
