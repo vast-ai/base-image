@@ -6369,6 +6369,8 @@ def test_mut_L138_an_env_value_that_is_not_plain_loopback_fires(tmp_path, value)
     "OLLAMA_HOST=127.0.0.10:21434",
     "OLLAMA_HOST=localhost://0.0.0.0:21434",
     "OLLAMA_HOST=localhost-other.example:21434",
+    "OLLAMA_HOST=localhost:21434://0.0.0.0:21434",
+    'OLLAMA_HOST="localhost"://0.0.0.0:21434',
 ])
 def test_mut_L138_real_stage_setting_anything_but_loopback_fires(tmp_path, line):
     repo, img = _ollama_copy(tmp_path, "openwebui")

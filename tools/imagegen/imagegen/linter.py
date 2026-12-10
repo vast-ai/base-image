@@ -3003,11 +3003,13 @@ _OLLAMA_SERVE = re.compile(r"\bollama\s+serve\b")
 _LOOPBACK = r"(?:127\.0\.0\.1|localhost|\[::1\])"
 _LOOPBACK_HOST = re.compile(r"^" + _LOOPBACK + r"(:\d+)?$")
 # An assignment (`OLLAMA_HOST=...`, not a comparison or a read) or a default inside an
-# expansion (`${OLLAMA_HOST:-...}`, `:=`, `-`, `=`), with what follows it.
-_OLLAMA_HOST_SET = re.compile(r"(?<![\w$])OLLAMA_HOST(?:=(?!=)|:-|:=|-)[\"']?(\S*)")
-# The whole host must be the loopback name: next comes a port (digits or a substitution) or
-# the end of the word. `localhost://0.0.0.0` and `localhost-x.example` are not loopback.
-_STARTS_LOOPBACK = re.compile(r"^" + _LOOPBACK + r"(?::(?=[\d$])|[\"';)}]|$)")
+# expansion (`${OLLAMA_HOST:-...}`, `:=`, `-`, `=`), with the whole word that follows it.
+_OLLAMA_HOST_SET = re.compile(r"(?<![\w$])OLLAMA_HOST(?:=(?!=)|:-|:=|-)(\S*)")
+# The WHOLE word must be a loopback host with an optional port (digits or one substitution),
+# optionally quoted. Checking only how the word begins let `localhost://0.0.0.0`,
+# `localhost:21434://0.0.0.0` and `"localhost"://0.0.0.0` through, and Ollama binds what
+# follows the `://`.
+_STARTS_LOOPBACK = re.compile(r"^[\"']?" + _LOOPBACK + r"(?::(?:\d+|\$\{?\w+\}?))?[\"']?[;)}\"']*$")
 
 
 def _ollama_host_not_loopback(text: str) -> bool:
