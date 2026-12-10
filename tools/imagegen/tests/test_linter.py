@@ -287,6 +287,164 @@ def test_mut_L131_external_without_the_sys_venv_shim_on_path():
         assert "L131" not in errs(replace(img, text=child), repo), flag
 
 
+_RAY_PIN = '"ray[default]<2.61"'
+
+
+def test_mut_L132_real_ray_install_with_its_bound_stripped_fires():
+    """The shipped vllm/vllm-omni Dockerfiles with the `<2.61` bound removed: the
+    unbounded resolve that pulled in Ray 2.61 and crash-looped the engine."""
+    for name in ("vllm", "vllm-omni"):
+        repo, img = _real(name)
+        assert _RAY_PIN in img.text, name
+        assert "L132" not in errs(img, repo), name
+        for unbounded in ("ray[default]", '"ray[default]"', "ray", '"ray[default]>=2.40"',
+                          '"ray[default]!=2.61.0"'):
+            mut = replace(img, text=img.text.replace(_RAY_PIN, unbounded))
+            assert "L132" in errs(mut, repo), (name, unbounded)
+
+
+def test_mut_L132_unquoted_bound_fires():
+    """Unquoted, `<2.61` is a shell redirect: the bound never reaches the installer."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, "ray[default]<2.61"))
+    assert has(mut, repo, "L132", "unquoted")
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<2.61"', "'ray<=2.60.0'", "ray==2.60.0",
+                                  '"ray[default,serve]>=2.40,<2.61"', "ray~=2.60.0",
+                                  "ray===2.60.1", '"ray<=2.60.1"', '"ray>=2.40,<2.61"',
+                                  '"ray==2.60.*"'])
+def test_L132_accepts_an_upper_bound(spec):
+    repo, img = _real("vllm")
+    ok = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert "L132" not in errs(ok, repo), spec
+
+
+@pytest.mark.parametrize("spec", ['"ray[default]<3"', '"ray[default]==2.*"',
+                                  '"ray[default]~=2.60"', '"ray[default]<=2.61.0"',
+                                  '"ray[default]>=2.40,!=2.61.*"'])
+def test_mut_L132_a_bound_that_admits_2_61_fires(spec):
+    """An upper bound is not enough: it has to exclude 2.61 and everything after."""
+    repo, img = _real("vllm")
+    mut = replace(img, text=img.text.replace(_RAY_PIN, spec))
+    assert has(mut, repo, "L132", "admits Ray 2.61 or later"), spec
+
+
+@pytest.mark.parametrize("extra", ["RUN uv pip install Ray[default]\n",
+                                   "RUN uv pip install RAY\n",
+                                   "RUN /usr/local/bin/uv pip install ray\n",
+                                   "RUN pip3.12 install ray\n"])
+def test_mut_L132_name_case_and_installer_paths_fire(extra):
+    """Package names are case-insensitive (PEP 503); uv and versioned pip by path."""
+    repo, img = _real("vllm")
+    assert "L132" in errs(replace(img, text=img.text + "\n" + extra), repo), extra
+
+
+def test_mut_L132_unbounded_install_on_a_continuation_line_fires():
+    """parse() keeps a backslash continuation as a newline; the requirement on the next
+    line is still part of the install."""
+    repo, img = _real("vllm")
+    mut = img.text.replace(f"engine-constraints.txt {_RAY_PIN}",
+                           "engine-constraints.txt \\\n        ray[default]")
+    assert mut != img.text and "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_mut_L132_unbounded_exec_form_install_fires():
+    repo, img = _real("vllm")
+    mut = img.text + '\nRUN ["uv", "pip", "install", "--no-cache-dir", "ray[default]"]\n'
+    assert "L132" in errs(replace(img, text=mut), repo)
+    # no shell reads exec form, so a bound in it is a bound, not a redirect
+    ok = img.text + '\nRUN ["uv", "pip", "install", "ray[default]<2.61"]\n'
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_requirement_after_a_mid_word_hash_fires():
+    """A `#` inside a word (a URL fragment) is not a comment to bash."""
+    repo, img = _real("vllm")
+    mut = img.text + "\nRUN pip install git+https://example.com/x.git#egg=x ray\n"
+    assert "L132" in errs(replace(img, text=mut), repo)
+
+
+def test_L132_a_spaced_bounded_spec_and_a_comment_do_not_fire():
+    repo, img = _real("vllm")
+    spaced = img.text.replace(_RAY_PIN, '"ray[default]>=2.40, <2.61"')
+    assert spaced != img.text and "L132" not in errs(replace(img, text=spaced), repo)
+    commented = img.text + "\nRUN uv pip install xray # ray must remain bounded\n"
+    assert "L132" not in errs(replace(img, text=commented), repo)
+
+
+def test_mut_L132_environment_marker_is_not_a_bound():
+    """A PEP 508 marker after `;` says nothing about the version."""
+    repo, img = _real("vllm")
+    marked = img.text.replace(_RAY_PIN, "\"ray[default]; python_version >= '3.10'\"")
+    assert marked != img.text and "L132" in errs(replace(img, text=marked), repo)
+    ok = img.text.replace(_RAY_PIN, "\"ray[default]<2.61; python_version >= '3.10'\"")
+    assert "L132" not in errs(replace(img, text=ok), repo)
+
+
+def test_mut_L132_heredoc_script_install_fires():
+    """`RUN <<EOF` is a script: its lines are commands, and a comment line ends at its
+    own newline instead of swallowing the install after it."""
+    repo, img = _real("vllm")
+    script = ("\nRUN <<EOF\nset -e\n# install the dashboard\n"
+              "uv pip install --no-cache-dir \\\n    ray[default]\nEOF\n")
+    assert "L132" in errs(replace(img, text=img.text + script), repo)
+
+
+def test_L132_heredoc_lines_and_heredoc_data_do_not_fire():
+    repo, img = _real("vllm")
+    # separate lines are separate commands: `ray` here is echo's argument
+    lines = "\nRUN <<EOF\nuv pip install xray\necho ray\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + lines), repo)
+    # a heredoc fed to another command is data, not executed
+    data = "\nRUN cat > /opt/setup.sh <<EOF\nuv pip install ray[default]\nEOF\n"
+    assert "L132" not in errs(replace(img, text=img.text + data), repo)
+
+
+def test_L132_only_a_command_word_installs():
+    """`echo pip install ray` prints text, in shell form and in exec form."""
+    repo, img = _real("vllm")
+    for extra in ("\nRUN echo uv pip install ray\n",
+                  '\nRUN ["echo", "pip", "install", "ray"]\n'):
+        assert "L132" not in errs(replace(img, text=img.text + extra), repo), extra
+    for extra in ("\nRUN /venv/main/bin/pip install ray\n",
+                  "\nRUN python3 -m pip install ray\n",
+                  "\nRUN set -e && FOO=1 uv pip install ray\n"):
+        assert "L132" in errs(replace(img, text=img.text + extra), repo), extra
+
+
+def test_L132_a_redirect_after_a_bounded_spec_is_not_an_unquoted_bound():
+    repo, img = _real("vllm")
+    logged = img.text.replace(f"{_RAY_PIN} &&", f"{_RAY_PIN} > /tmp/install.log &&")
+    assert logged != img.text and "L132" not in errs(replace(img, text=logged), repo)
+
+
+def test_mut_L132_bound_outside_the_quotes_fires():
+    """`"ray[default]"<2.61` quotes only the name: the shell reads `<2.61` as a redirect,
+    so the installer gets an unbounded Ray even though the dequoted word looks bounded."""
+    repo, img = _real("vllm")
+    split = img.text.replace(_RAY_PIN, '"ray[default]"<2.61')
+    assert split != img.text and "L132" in errs(replace(img, text=split), repo)
+
+
+def test_L132_a_bound_in_a_trailing_comment_does_not_fire():
+    """A comment that mentions an unquoted spec is not part of the command."""
+    repo, img = _real("vllm")
+    extra = f"\nRUN uv pip install {_RAY_PIN} # keep ray[default]<2.61\n"
+    assert "L132" not in errs(replace(img, text=img.text + extra), repo)
+
+
+def test_L132_leaves_other_packages_and_images_alone():
+    """Only a Ray requirement is read: `ray-foo`, `xray` and an image with no Ray pass."""
+    repo, img = _real("vllm")
+    for other in ("ray-foo", "xray", "array-api"):
+        assert "L132" not in errs(replace(img, text=img.text.replace(_RAY_PIN, other)),
+                                  repo), other
+    for name in ("sglang", "ollama", "openwebui"):
+        repo, img = _real(name)
+        assert "L132" not in errs(img, repo), name
+
+
 def test_mut_L116_external_pip_break_removed():
     repo, img = _real("vllm")
     assert "L116" not in errs(img, repo)
@@ -607,7 +765,7 @@ _GATED_FLOOR = frozenset({
     "L005", "L053", "L059", "L060", "L061", "L062", "L063", "L064", "L065", "L066",
     "L067", "L069", "L070", "L071", "L079", "L082", "L086", "L089", "L090", "L091",
     "L092", "L093", "L095", "L096", "L097", "L098", "L099", "L100", "L101", "L109",
-    "L110", "L111", "L113", "L114", "L120", "L130", "L131",
+    "L110", "L111", "L113", "L114", "L120", "L130", "L131", "L132",
 })
 
 
@@ -3677,6 +3835,89 @@ jobs:
     assert not _codes(repo, "L087")
 
 
+# ---- L135: a nightly step leaves a stale upstream line out (ADR 0072) ----
+
+
+_TWO_NIGHTLY_LINES = """      - name: Handle nightly build
+        id: nightly-check
+        run: |
+          MATRIX="[]"
+          for tag in nightly cu129-nightly; do
+              config=$(docker buildx imagetools inspect --format '{{ json .Image }}' "vendor/thing:${tag}")
+              cuda=$(printf '%s' "$config" | jq -r '.. | .Env? // empty' | grep CUDA_VERSION | cut -d= -f2)
+              MATRIX=$(jq -c --arg t "$tag" --arg c "${cuda%.*}" '. + [{tag: $t, cuda: $c}]' <<< "$MATRIX")
+          done
+"""
+
+_READS_AGE = """      - name: Handle nightly build
+        id: nightly-check
+        run: |
+          MATRIX="[]"
+          for tag in nightly cu129-nightly; do
+              config=$(docker buildx imagetools inspect --format '{{ json .Image }}' "vendor/thing:${tag}")
+              created=$(printf '%s' "$config" | jq -r '[.. | objects | select(has("rootfs")) | .created] | min')
+              (( $(date +%s) - $(date -d "$created" +%s) > 604800 )) && continue
+              MATRIX=$(jq -c --arg t "$tag" '. + [{tag: $t}]' <<< "$MATRIX")
+          done
+"""
+
+
+def test_L135_several_nightly_lines_without_an_age_read_fires(tmp_path):
+    """The real defect: build-vllm.yml built `nightly` and `cu129-nightly` every time.
+    cu129-nightly froze on 2026-10-14, crashed on boot, blocked its QA cell, and the
+    blocked cell skipped the manifest merge for every cell -- nothing published."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _TWO_NIGHTLY_LINES)
+    assert _codes(repo, "L135")
+
+
+def test_L135_reading_each_lines_age_is_clean(tmp_path):
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _READS_AGE)
+    assert not _codes(repo, "L135")
+
+
+def test_L135_is_PER_STEP_not_per_file(tmp_path):
+    """A sibling step that reads `created` does not cover the loop that builds the lines."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + _TWO_NIGHTLY_LINES + """      - name: Something else
+        run: |
+          jq -r '.created' config.json
+""")
+    assert _codes(repo, "L135")
+
+
+def test_L135_a_single_nightly_tag_is_out_of_scope(tmp_path):
+    """vllm-omni and sglang each build one upstream tag. There is no other line to fall
+    back to, so leaving it out is not an option this rule can ask for."""
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + """      - name: Handle nightly build
+        run: |
+          for tag in nightly; do
+              docker buildx imagetools inspect "vendor/thing:${tag}"
+          done
+""")
+    assert not _codes(repo, "L135")
+
+
+def test_L135_a_loop_over_release_variants_is_out_of_scope(tmp_path):
+    repo = _wf(tmp_path, _RESOLVES_UPSTREAM + """      - name: Build matrix
+        run: |
+          for tag in v0.34.0 v0.34.0-cu129; do
+              docker buildx imagetools inspect "vendor/thing:${tag}"
+          done
+""")
+    assert not _codes(repo, "L135")
+
+
+def test_L135_mutation_the_real_workflow_without_its_age_read_fires(tmp_path):
+    """Mutation test on the shipped file: build-vllm.yml passes, and the same file with
+    the `created` read taken out fails."""
+    real = (Path(__file__).resolve().parents[3] / ".github/workflows/build-vllm.yml").read_text()
+    assert ".created" in real
+    repo = _wf(tmp_path, real, name="build-vllm.yml")
+    assert not _codes(repo, "L135")
+    mutated = "\n".join(l for l in real.splitlines() if ".created" not in l) + "\n"
+    repo2 = _wf(tmp_path / "m", mutated, name="build-vllm.yml")
+    assert _codes(repo2, "L135")
+
+
 # ---- L088: a test ships the sibling helper it reaches for ----
 
 
@@ -5292,9 +5533,9 @@ def test_L101_real_vllm_system_install_after_convert_fires():
     """vllm's `ray[default]` was installed `--system` after convert: into the engine's
     site-packages after the mirror was built, so the venv never saw it."""
     repo, img = _real("vllm")
-    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt ray[default]",
-                            "uv pip install --system --no-cache-dir ray[default]")
-    assert "--system --no-cache-dir ray" in text
+    text = img.text.replace("uv pip install --python /venv/main/bin/python --no-cache-dir --constraint /tmp/engine-constraints.txt \"ray[default]<2.61\"",
+                            "uv pip install --system --no-cache-dir \"ray[default]<2.61\"")
+    assert "--system --no-cache-dir \"ray" in text
     assert any("--system" in f.msg for f in _l101(replace(img, text=text), repo))
 
 
@@ -6008,7 +6249,7 @@ def test_L130_passes_a_constrained_install_and_what_is_not_an_install_there(tmp_
     assert not _codes(_l130_tree(tmp_path, script=line + "\n"), "L130")
 
 
-# --- L132 / L133 / L134: the slim boot (ADR 0070) ------------------------------------------------------------------ #
+# --- L137 / L133 / L134: the slim boot (ADR 0070) ------------------------------------------------------------------ #
 
 _SLIM_REPO = find_repo_root(Path(__file__).resolve())
 
@@ -6025,27 +6266,27 @@ def _slim_where(findings) -> list[str]:
     return sorted({f.path.split(":")[0] for f in findings})
 
 
-def test_L132_L133_L134_real_tree_is_clean():
+def test_L137_L133_L134_real_tree_is_clean():
     assert list(L.check_boot_stages_declare_profiles(_SLIM_REPO)) == []
     assert list(L.check_slim_stages_probe_the_gpu_through_the_wrapper(_SLIM_REPO)) == []
     assert list(L.check_rc_local_is_the_slim_hook(_SLIM_REPO)) == []
 
 
-def test_L132_a_stage_without_a_header_fires(tmp_path):
+def test_L137_a_stage_without_a_header_fires(tmp_path):
     work = _slim_tree(tmp_path)
     st = work / "ROOT/etc/vast_boot.d/65-supervisor-launch.sh"
     st.write_text(st.read_text().replace("# vast-boot-profiles: full\n", ""))
     assert _slim_where(L.check_boot_stages_declare_profiles(work)) == ["ROOT/etc/vast_boot.d/65-supervisor-launch.sh"]
 
 
-def test_L132_a_header_without_full_fires(tmp_path):
+def test_L137_a_header_without_full_fires(tmp_path):
     work = _slim_tree(tmp_path)
     st = work / "ROOT/etc/vast_boot.d/11-log-dirs.sh"
     st.write_text(st.read_text().replace("# vast-boot-profiles: full slim", "# vast-boot-profiles: slim"))
     assert _slim_where(L.check_boot_stages_declare_profiles(work)) == ["ROOT/etc/vast_boot.d/11-log-dirs.sh"]
 
 
-def test_L132_an_image_stage_declaring_slim_fires(tmp_path):
+def test_L137_an_image_stage_declaring_slim_fires(tmp_path):
     work = _slim_tree(tmp_path)
     st = next((work / "derivatives/llama-cpp/ROOT/etc/vast_boot.d").glob("*.sh"))
     st.write_text(st.read_text().replace("# vast-boot-profiles: full", "# vast-boot-profiles: full slim"))
@@ -6085,3 +6326,77 @@ def test_L134_a_second_writer_fires(tmp_path):
     (work / "derivatives/llama-cpp/ROOT/etc/rc.local").write_text("#!/bin/bash\n")
     assert _slim_where(L.check_rc_local_is_the_slim_hook(work)) == ["derivatives/llama-cpp/Dockerfile",
                                                                 "derivatives/llama-cpp/ROOT/etc/rc.local"]
+
+
+# ---- L136: the retired v0 instance-list endpoint ----
+
+
+def _src(tmp_path, rel, text):
+    f = tmp_path / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(text)
+    return tmp_path
+
+
+def _real_src(rel):
+    return (find_repo_root(Path(__file__).resolve().parent) / rel).read_text()
+
+
+def test_L136_mut_reaper_back_on_the_v0_list_fires(tmp_path):
+    """The real defect: the reaper listed through GET /api/v0/instances/, which has
+    answered 410 since 2026-12-07, and every sweep died before reaping anything."""
+    rel = "tools/template_manager/reap_orphans.py"
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L136")
+    mut = text.replace('"/api/v1/instances/"', '"/api/v0/instances/"')
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L136")
+
+
+def test_L136_mut_launcher_back_on_the_v0_list_fires(tmp_path):
+    """The same 410 in test_template.py's startup poll: swallowed as a transient blip on
+    every tick, so no QA instance was ever seen running with its ports."""
+    rel = "tools/template_manager/test_template.py"
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L136")
+    mut = text.replace('"/api/v1/instances/"', '"/api/v0/instances/"')
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L136")
+
+
+def test_L136_relative_path_under_a_v0_base_fires(tmp_path):
+    """The reaper's original shape: a v0 base URL plus a relative "/instances/?owner=me"."""
+    body = ('BASE_URL = "https://console.vast.ai/api/v0"\n'
+            '_request("GET", "/instances/?owner=me", key)\n')
+    assert _codes(_src(tmp_path, "tools/x/reap.py", body), "L136")
+
+
+def test_L136_shell_and_workflow_callers_fire(tmp_path):
+    _src(tmp_path, "scripts/list.sh", 'curl -s "https://console.vast.ai/api/v0/instances/?owner=me"\n')
+    _src(tmp_path, ".github/workflows/x.yml", "run: curl https://console.vast.ai/api/v0/instances/\n")
+    assert len(_codes(tmp_path, "L136")) == 2
+
+
+def test_L136_per_instance_v0_paths_are_out_of_scope(tmp_path):
+    """/api/v0/instances/{id}/ and below still serve (measured 2026-12-08); only the
+    collection was retired."""
+    body = ('api._request("GET", f"/api/v0/instances/{iid}/")\n'
+            'ATTACH = "/api/v0/instances/{id}/ssh/"\n'
+            'curl "https://console.vast.ai/api/v0/instances/${id}/"\n'
+            'case "$url" in */api/v0/instances/*) ;; esac\n')
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_relative_path_under_a_v1_base_is_clean(tmp_path):
+    body = ('BASE_URL = "https://console.vast.ai/api/v1"\n'
+            '_request("GET", "/instances/", key)\n')
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
+    body = "# Vast retired GET /api/v0/instances/ with HTTP 410 on 2026-12-07\nx = 1\n"
+    assert not _codes(_src(tmp_path, "tools/x/a.py", body), "L136")
+
+
+def test_L136_docs_are_out_of_scope(tmp_path):
+    assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")

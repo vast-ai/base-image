@@ -694,7 +694,7 @@ nothing. It self-skips when the flags are off, which is correct for every other
 image, so `base-qa` names it in `INSTANCE_TEST_REQUIRE_PASS` where that would be
 a hole (ADR 0019).
 
-### A launch with no on-start gets the slim boot, and only that launch — **GATED (L132, L133, L134) + enforced by test (ADR 0070)**
+### A launch with no on-start gets the slim boot, and only that launch — **GATED (L137, L133, L134) + enforced by test (ADR 0070)**
 
 In SSH and Jupyter launch modes the platform replaces the image's entrypoint with its own
 launch script, which runs `/etc/rc.local` and then the on-start. A template's on-start calls
@@ -710,7 +710,7 @@ repository's boot.
 - The slim boot runs the stages whose header names `slim`: `05`, `10`, `11`, `12`, `36`,
   `45`, `46`, `47`, `80`. It starts no service and declares no port. Every stage in the
   tree declares its profiles, `full` always among them, and only shared stages may declare
-  `slim` (L132).
+  `slim` (L137).
 - **The full boot reads no header and writes no state.** Nothing in the slim machinery can
   change which stages a template launch runs. `test_full_profile_runs_every_stage_and_writes_no_state`
   holds this.
@@ -2655,3 +2655,119 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   interpreters are the ones found.
 - Not covered: entrypoint launch mode and SSH launch mode were not measured.
 
+
+### An image that installs Ray bounds its version from above — **GATED (L132)**
+
+vllm and vllm-omni add `ray[default]` to `/venv/main` for the head `ray.sh` starts. The
+install is constrained to the engine's freeze (L130). Upstream vLLM 0.13 to 0.17 require
+`ray[cgraph]>=2.48` and ship Ray (v0.13.0 ships 2.52.1), so on those engines, the
+Dockerfiles' default bases among them (vllm v0.13.0, vllm-omni v0.14.0), Ray comes from
+the freeze and stays below 2.61. vLLM 0.18 and later ship no Ray: the freeze holds no
+Ray version, and an unbounded install took the newest release.
+
+- Ray 2.61 made token authentication the default. `ray start --head` exits with "Token
+  authentication is enabled but no authentication token was found", and `ray start`
+  never creates a token. `vllm.sh` waits for the head, times out and restarts: the
+  engine crash-loops and `10-vllm-serving` and `12-vllm-contract` fail. Images built
+  with Ray 2.60 or older were unaffected. Nothing in this tree had changed.
+- The rule: every `pip install`/`uv pip install` of `ray` or `ray[...]` (any case) in a
+  Dockerfile carries a spec that excludes Ray 2.61 and every later release, and the spec
+  is quoted, because an unquoted `<` is a shell redirect and the bound never reaches the
+  installer. `<2.61`, `<=2.60.1`, `==2.60.1`, `===2.60.1`, `==2.60.*` and
+  `>=2.40,<2.61` pass; `<3`, `==2.*`, `~=2.60`, `<=2.61.0`, a lower bound or `!=` alone
+  fail. The 2.61 ceiling is ADR 0071's and moves only with that decision.
+- Both images hold `"ray[default]<2.61"`. The pin is temporary: how the head and the
+  engine (a Ray client in the same container) authenticate, and what that means for the
+  dashboard behind Caddy and the unmapped listeners in the section on Ray's public
+  listeners above, is deferred to a security review (ADR 0071). Lifting the pin needs
+  that decision first.
+- **The build-time assertion is the gate; L132 is the early warning.** Right after the
+  install, each Dockerfile runs `/venv/main/bin/python` to read `ray.__version__` and
+  fails the build at 2.61 or later. It sees the Ray that is installed however it
+  arrived: from the engine, as a dependency, through a file, or from this install. It
+  is the backstop for everything below that L132 cannot see.
+- L132 is a guard for direct installs, not a shell interpreter. It splits commands
+  the way L130 does and counts `uv pip install`, `pip`/`pip3`/`pip3.12 install` (uv and
+  pip also by path) and `python -m pip install` only as the command word, so `echo pip
+  install ray` is text. It reads shell and exec form, joins continuations, takes a
+  `RUN <<EOF` script line by line and ignores a heredoc fed to another command as data.
+  A quoted spec may contain spaces (`"ray>=2.40, <2.61"`); a PEP 508 marker after `;`
+  is not a bound.
+- L132 blind spots, all covered by the assertion: `sudo`; `bash -c '...'`; uv global
+  options before `pip` (`uv --quiet pip install`); a `RUN --mount=... <<EOF` script
+  (parse() reads the `--flag` as the command word); requirements and constraint files;
+  an install run through a variable or wrapper; Ray as another package's dependency.
+
+
+### A nightly build leaves out an upstream line that has stopped publishing — **GATED (L135)**
+
+`build-vllm.yml` builds a nightly from each line in a fixed list (`nightly`,
+`cu129-nightly`). Upstream stops publishing a line without deleting its tag:
+`cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, and both still
+resolve. The frozen cu129 image crashes on boot (`libnvrtc.so.13` missing). Its QA cell
+blocks, a blocked cell skips the manifest merge for every cell, and no vLLM nightly
+published until a single commit was dispatched by hand as a custom tag.
+
+- The rule: the nightly step reads each line's build time (`created`, the oldest
+  across the platforms in the index) from the same image config the CUDA label comes
+  from (ADR 0035). A line older than `NIGHTLY_MAX_AGE_DAYS` (7) is left out with a
+  `::warning::` naming it. The run fails if a build time cannot be read, or if no line
+  is left (ADR 0072). Every platform in the index must carry a readable `created`. A
+  platform without one is an unreadable age, not a platform to skip: skipping it would
+  let a fresh amd64 config vouch for an arm64 of unknown age.
+- `tools/template_manager/tests/test_vllm_nightly_lines.py` runs the step's real
+  script against a stub `docker` and checks which lines reach the matrix: a frozen line
+  is left out, the oldest platform decides, and a missing or unparseable `created`, an
+  unresolvable tag and an all-stale list each fail the run. Restoring the filter that
+  skipped platforms without `created` fails the missing-`created` test.
+- Verified against upstream on 2026-12-08 by running the step's script: `nightly`
+  (built 2026-12-08) is kept, `cu129-nightly` (55 days old) is left out with a
+  warning, a 120-day threshold keeps both, a 0-day threshold fails with nothing to
+  build, and a tag that does not resolve fails on the unreadable build time.
+- L135 is a presence check, as L087 is. In a workflow that resolves upstream images,
+  a step that loops over more than one tag, with at least one nightly tag, must read
+  `.created`. The check is per step. A mutation test strips the read from the shipped
+  `build-vllm.yml` and expects L135 to fire.
+- Out of scope: the vllm-omni and sglang nightly steps each build one upstream tag,
+  so there is no other line to fall back to. Lines upstream publishes but the list
+  does not name (`cu135-nightly`) are not added. Which lines to build is our decision
+  (ADR 0072, Option D).
+
+
+### Instances are listed through the paged v1 endpoint — **GATED (L136)**
+
+Vast retired the v0 instance collection, `GET /api/v0/instances/`, without notice. It has
+answered HTTP 410 `{"error": "deprecated_endpoint"}` since 2026-12-07 (first failed
+reaper sweep 20:06 UTC; the 19:41 sweep was the last to pass). Two callers broke:
+
+- `reap_orphans.py` died on its first call, every half-hour sweep, so nothing was reaped.
+  The workflow went red, but no orphan was destroyed while it did.
+- `test_template.py`'s startup poll asks the list for the port mapping and public IP once
+  the instance reports running. It reads through `_request_safe`, which treats an HTTP
+  error as a passing blip, so the 410 became `None` on every tick: no instance was ever
+  seen running with ports, each attempt idled to the poll timeout and was destroyed, and
+  the next offer was tried. A run ends as a launch failure after paying for every attempt.
+
+- The rule: list through `/api/v1/instances/`, sending `select_filters`, `order_by` and
+  `limit` as JSON query values. The server returns at most 25 rows a page; follow
+  `next_token`, sent back as `after_token`, to the last page. With no `select_cols` a row
+  carries the same fields the v0 list did (vast-cli `_fetch_all_instances_v1`, which made
+  this move on 2026-06-09).
+- A listing is all or nothing. A failed page, or running out of the page cap, is an
+  error: the reaper raises, and `VastAPI.list_instances(safe=True)` returns `None`, never
+  the pages read so far. `get_instance` reads "not in the list" as destroyed, and the
+  reaper would report a clean `reaped: 0` over orphans on pages it never read.
+- The per-instance paths, `/api/v0/instances/{id}/` and below (`ssh/`, destroy, the
+  status poll, the boot-time cert refresh), still serve (measured 2026-12-08) and stay on
+  v0. v1 has no `/{id}/` path (404). L136 matches the collection only: the full path with
+  nothing id-shaped after it, or a relative `/instances/` in a file that names a v0 base
+  URL. It scans `.py`, `.sh`, `.yml`/`.yaml` and Dockerfiles outside `docs/`, skipping `#`
+  comment lines.
+- Measured on a live instance (2026-12-08): a v1 row carries 110 fields, among them
+  `label`, `image_uuid`, `start_date`, `actual_status`, `public_ipaddr`, `jupyter_token`,
+  `disk_space` and the Docker-style `ports` mapping the startup poll reads.
+  `uptime_mins` is present but `null` on a running instance, so the reaper ages every
+  instance from `start_date`; that fallback in `_age_min` is load-bearing, not a corner
+  case. The fixed `get_instance` saw the instance running with its port mapping, the
+  reaper listed it as a candidate in its label scope, and its per-instance v0 destroy
+  removed it.

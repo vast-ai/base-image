@@ -372,7 +372,6 @@ def generate_caddyfile(config):
 
     (noauth_matcher) {{
         @noauth {{
-            path /.well-known/acme-challenge/*
             path /.well-known/change-password
             path /manifest.json
             path /manifest.webmanifest
