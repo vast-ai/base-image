@@ -1,6 +1,6 @@
 # ADR 0073 — Ollama binds loopback and its host is not configurable
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Decision owner:** Rob Ballantyne
 
@@ -53,15 +53,18 @@ routes to localhost for the same reason.
 On an image that runs `ollama serve`:
 
 - The Dockerfile's final stage sets `ENV OLLAMA_HOST=127.0.0.1:<port>`, overriding upstream.
-- The image's boot stage reads `OLLAMA_HOST`, keeps only its port (falling back to the
-  image's default port when there is none or it is not a number), and exports
-  `127.0.0.1:<port>`. It does not inspect the host.
+- One sourced file per image, `ollama-loopback.sh`, reads `OLLAMA_HOST`, keeps only its port
+  (falling back to the image's default port when there is none or it is not a number), and
+  exports `127.0.0.1:<port>`. It does not inspect the host.
+- The boot stage sources it. The launcher sources it again, after its last environment load
+  and immediately before `ollama serve`, because `/etc/environment` and the workspace
+  `.env` are loaded there and either can carry a different value.
 - Nothing in the Dockerfile or the overlay assigns or defaults `OLLAMA_HOST` to a value that
   does not begin with a loopback address.
 
-Linter rule L138 enforces the first and third points on any image whose overlay runs
-`ollama serve`, with mutation tests on both real images, and a test runs both real boot
-stages over the spellings above.
+Linter rule L138 enforces the Dockerfile value, the launcher's ordering and the
+assignment rule on any image whose overlay runs `ollama serve`, with mutation tests on
+both real images, and a test runs both real normalisers over the spellings above.
 
 ## Binding conditions
 
@@ -72,19 +75,20 @@ stages over the spellings above.
 3. No environment variable, template setting or flag on these images binds Ollama to
    anything but loopback when the instance boots. A need for direct access is met by an
    authenticated proxy, not by an exception here.
-4. **The guarantee runs until the first boot completes.** It covers the image environment,
-   what is set at launch, and what the boot writes. A renter who afterwards edits
-   `/etc/environment` or `$WORKSPACE/.env`, both of which later boots and the service
-   launcher load, can set any value they like and does so at their own risk. The image does
-   not re-check the bind on every load to prevent that.
+4. **The guarantee covers every start of Ollama by the image's own launcher.** It holds for
+   the image environment, a value set at launch, and a value that reaches the launcher later
+   from `/etc/environment` or `$WORKSPACE/.env`. It was first drawn at the end of the first
+   boot; review showed the launcher's own environment load could undo the boot stage, and
+   normalising there costs one line. Beyond the launcher the renter is on their own: running
+   `ollama serve` by hand, or editing the launcher or the normaliser, is their change.
 
 ## Consequences
 
-- An instance does not come up with an unauthenticated Ollama listener on a public
-  interface: not through the upstream default, and not through a variable set at launch on
-  a template boot.
-- **Accepted: a renter can still undo it after the first boot**, by editing the saved
-  environment files (condition 4).
+- The image's launcher does not start an unauthenticated Ollama listener on a public
+  interface: not through the upstream default, not through a variable set at launch, and
+  not through a saved environment file.
+- A public value written into `/etc/environment` or the workspace `.env` after boot no
+  longer changes the bind on the next start of the service.
 - **Accepted: an operator can no longer choose the bind host.** Someone who set
   `OLLAMA_HOST` to a specific interface, or to `0.0.0.0` on purpose to reach Ollama directly
   on a mapped port, now gets loopback and must go through Caddy. The port they set is still

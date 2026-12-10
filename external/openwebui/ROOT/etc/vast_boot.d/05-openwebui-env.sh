@@ -13,24 +13,9 @@ export OLLAMA_MODEL="$MODEL_NAME"
 
 # Bind Ollama to loopback ONLY, on the internal port (Caddy proxies external 11434 ->
 # internal 21434 over localhost). Its API has no authentication.
-# The host part of OLLAMA_HOST is not configurable here (ADR 0073): whatever is set, at
-# launch or by the upstream image, only its port is kept and the bind is 127.0.0.1. The
-# stage does not try to recognise a public address; Ollama accepts too many spellings.
-_ollama_addr="${OLLAMA_HOST:-}"
-_ollama_addr="${_ollama_addr#*://}"          # scheme
-_ollama_addr="${_ollama_addr%%/*}"           # path
-_ollama_addr="${_ollama_addr//[[:space:]]/}"
-_ollama_port=""
-case "$_ollama_addr" in
-    *]:*)  _ollama_port="${_ollama_addr##*]:}" ;;   # [v6]:port
-    *:*:*) ;;                                       # bare IPv6, which carries no port
-    *:*)   _ollama_port="${_ollama_addr##*:}" ;;    # host:port
-esac
-[[ "$_ollama_port" =~ ^[0-9]{1,5}$ ]] || _ollama_port=21434
-OLLAMA_HOST="127.0.0.1:${_ollama_port}"
-unset _ollama_addr _ollama_port
-export OLLAMA_HOST
-export OLLAMA_PORT=${OLLAMA_HOST##*:}
+# The host part of OLLAMA_HOST is not configurable (ADR 0073): only its port is kept. The
+# launcher sources the same file again just before `ollama serve`.
+. /opt/instance-tools/lib/ollama-loopback.sh
 
 # Persistent model storage in workspace
 export OLLAMA_MODELS="${OLLAMA_MODELS:-${WORKSPACE:-/workspace}/ollama/models}"

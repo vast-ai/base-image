@@ -16,6 +16,10 @@ while [ -f "/.provisioning" ]; do
     sleep 10
 done
 
+# Bind loopback whatever the environment loaded above now says (ADR 0073, L138). This is
+# after the last environment load and directly before the server starts.
+. /opt/instance-tools/lib/ollama-loopback.sh
+
 # Launch Ollama in the background, wait for readiness, then pull the model if configured
 ollama serve ${OLLAMA_ARGS:-} 2>&1 &
 OLLAMA_PID=$!

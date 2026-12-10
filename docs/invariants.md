@@ -2628,11 +2628,14 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   over localhost.
 - Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`. The image's
   Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage.
-- The image's boot stage takes only the port from whatever `OLLAMA_HOST` holds and exports
-  `127.0.0.1:<port>`. It does not try to recognise a public address. An operator can move
-  the port; no value set at launch binds Ollama anywhere but loopback.
-- The guarantee runs until the first boot completes. Editing `/etc/environment` or
-  `$WORKSPACE/.env` afterwards is the renter's own change and is not re-checked.
+- One sourced file per image, `/opt/instance-tools/lib/ollama-loopback.sh`, takes only the
+  port from whatever `OLLAMA_HOST` holds and exports `127.0.0.1:<port>` and `OLLAMA_PORT`.
+  It does not try to recognise a public address. An operator can move the port; no value
+  binds Ollama anywhere but loopback.
+- The boot stage sources it, and the launcher sources it again after its last environment
+  load and directly before `ollama serve`, so a value arriving from `/etc/environment` or
+  `$WORKSPACE/.env` is corrected too. The guarantee covers every start by the image's own
+  launcher; running `ollama serve` by hand or editing the launcher is the renter's change.
 - A boot stage alone is not enough: a start that skips the stage, or a boot that loads a
   saved `/etc/environment` over the stage's result, would serve the API on every interface
   if the image environment were still upstream's. Found 2026-12-10 on `ollama` (image
@@ -2640,8 +2643,8 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
 - Every assignment or default of `OLLAMA_HOST` in the Dockerfile or the overlay begins with
   a loopback address. The rule lists what is allowed: a list of forbidden spellings was
   tried first and missed `http://0.0.0.0`, `[::]`, bare `::`, an empty port and a trailing
-  path, all of which Ollama accepts (L138; mutation tests on both real images, and a test
-  that runs both real boot stages).
+  path, all of which Ollama accepts (L138; mutation tests on both real images and launchers, and
+  a test that runs both real normalisers).
 
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 
