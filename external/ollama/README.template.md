@@ -169,7 +169,7 @@ For simpler setups, use these environment variables:
 |----------|---------|-------------|
 | `OLLAMA_MODEL` | (none) | Model to pull at startup (e.g., `llama3.1:8b`) |
 | `OLLAMA_ARGS` | (none) | Extra arguments for `ollama serve` |
-| `OLLAMA_HOST` | `0.0.0.0:21434` | Bind address for Ollama server |
+| `OLLAMA_HOST` | `127.0.0.1:11434` | Bind address for Ollama (loopback; reached through Caddy) |
 | `OLLAMA_MODELS` | `$WORKSPACE/ollama/models` | Model storage path |
 | `APT_PACKAGES` | (none) | Space-separated apt packages to install on first boot |
 | `PIP_PACKAGES` | (none) | Space-separated Python packages to install on first boot |

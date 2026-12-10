@@ -2622,6 +2622,21 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
 - Not covered: entrypoint launch mode and SSH launch mode were not measured.
 
 
+### An image that runs Ollama binds it to loopback from the image environment on — **GATED (L138)**
+
+- Ollama's API has no authentication. It is reached through Caddy only, which proxies to it
+  over localhost.
+- Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`. The image's
+  Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage. The
+  boot stage's rewrite of an all-interfaces value stays as a backstop for a value set at
+  launch.
+- A boot stage alone is not enough: a start that skips the stage, or a boot that loads a
+  saved `/etc/environment` over the stage's result, serves the API on every interface.
+  Found 2026-12-10 on `ollama` (image environment uncorrected) and `openwebui` (boot stage
+  defaulted to `0.0.0.0:21434`).
+- No shipped file in the image's overlay, nor its Dockerfile, assigns or defaults
+  `OLLAMA_HOST` to `0.0.0.0` (L138, mutation tests on both real images).
+
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 
 vllm and vllm-omni add `ray[default]` to `/venv/main` for the head `ray.sh` starts. The

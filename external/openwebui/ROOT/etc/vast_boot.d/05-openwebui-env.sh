@@ -11,8 +11,14 @@ fi
 export MODEL_NAME="${OLLAMA_MODEL:-$MODEL_NAME}"
 export OLLAMA_MODEL="$MODEL_NAME"
 
-# Bind to internal port (Caddy proxies external 11434 -> internal 21434)
-export OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}
+# Bind Ollama to loopback ONLY, on the internal port (Caddy proxies external 11434 ->
+# internal 21434 over localhost). Its API has no authentication. An all-interfaces host is
+# rewritten to loopback, keeping the port; any other value set by the operator stands.
+case "${OLLAMA_HOST:-}" in
+    ""|0.0.0.0)  OLLAMA_HOST="127.0.0.1:21434" ;;
+    0.0.0.0:*)   OLLAMA_HOST="127.0.0.1:${OLLAMA_HOST##*:}" ;;
+esac
+export OLLAMA_HOST
 export OLLAMA_PORT=${OLLAMA_HOST##*:}
 
 # Persistent model storage in workspace

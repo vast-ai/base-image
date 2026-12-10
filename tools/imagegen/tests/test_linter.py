@@ -6322,3 +6322,47 @@ def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
 
 def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
+
+
+# ---- L138: an image that runs Ollama binds it to loopback from the image environment on ----
+
+def _ollama_copy(tmp_path, name):
+    """A real Ollama image copied aside, so its Dockerfile and overlay can be corrupted."""
+    import shutil
+    repo, img = _real(name)
+    d = tmp_path / name
+    shutil.copytree(img.dir, d)
+    return repo, replace(img, dir=d, dockerfile=d / "Dockerfile", root=d / "ROOT")
+
+
+@pytest.mark.parametrize("name", ["ollama", "openwebui"])
+def test_L138_real_ollama_images_are_clean(name):
+    repo, img = _real(name)
+    assert "L138" not in errs(img, repo)
+
+
+@pytest.mark.parametrize("name", ["ollama", "openwebui"])
+def test_mut_L138_real_image_without_the_loopback_env_fires(tmp_path, name):
+    """The real defect: upstream bakes OLLAMA_HOST=0.0.0.0:11434 and only a boot stage corrected it."""
+    repo, img = _ollama_copy(tmp_path, name)
+    text = re.sub(r"^ENV OLLAMA_HOST=.*\n", "", img.text, flags=re.M)
+    assert text != img.text and has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
+
+
+def test_mut_L138_a_public_env_value_fires(tmp_path):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434", "ENV OLLAMA_HOST=0.0.0.0:11434")
+    assert text != img.text and has(replace(img, text=text), repo, "L138", "not a loopback address")
+
+
+def test_mut_L138_real_stage_defaulting_to_all_interfaces_fires(tmp_path):
+    """The shape openwebui shipped: the boot stage defaulted the bind to every interface."""
+    repo, img = _ollama_copy(tmp_path, "openwebui")
+    stage = img.root / "etc/vast_boot.d/05-openwebui-env.sh"
+    stage.write_text(stage.read_text() + "\nexport OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}\n")
+    assert has(img, repo, "L138", "assigns or defaults")
+
+
+def test_L138_leaves_images_without_ollama_alone():
+    repo, img = _real("vllm")
+    assert "L138" not in errs(replace(img, text=img.text + "\nENV OLLAMA_HOST=0.0.0.0:11434\n"), repo)
