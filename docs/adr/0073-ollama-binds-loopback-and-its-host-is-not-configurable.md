@@ -70,14 +70,21 @@ stages over the spellings above.
 2. The image environment is loopback before any boot stage runs. The boot stage is the
    second line, for a value set at launch.
 3. No environment variable, template setting or flag on these images binds Ollama to
-   anything but loopback. A need for direct access is met by an authenticated proxy, not by
-   an exception here.
+   anything but loopback when the instance boots. A need for direct access is met by an
+   authenticated proxy, not by an exception here.
+4. **The guarantee runs until the first boot completes.** It covers the image environment,
+   what is set at launch, and what the boot writes. A renter who afterwards edits
+   `/etc/environment` or `$WORKSPACE/.env`, both of which later boots and the service
+   launcher load, can set any value they like and does so at their own risk. The image does
+   not re-check the bind on every load to prevent that.
 
 ## Consequences
 
-- An unauthenticated Ollama listener on a public interface is no longer reachable by
-  configuration: not through the upstream default, not through a launch variable, not
-  through a boot that skips or undoes the stage.
+- An instance does not come up with an unauthenticated Ollama listener on a public
+  interface: not through the upstream default, and not through a variable set at launch on
+  a template boot.
+- **Accepted: a renter can still undo it after the first boot**, by editing the saved
+  environment files (condition 4).
 - **Accepted: an operator can no longer choose the bind host.** Someone who set
   `OLLAMA_HOST` to a specific interface, or to `0.0.0.0` on purpose to reach Ollama directly
   on a mapped port, now gets loopback and must go through Caddy. The port they set is still

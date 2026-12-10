@@ -3005,7 +3005,9 @@ _LOOPBACK_HOST = re.compile(r"^" + _LOOPBACK + r"(:\d+)?$")
 # An assignment (`OLLAMA_HOST=...`, not a comparison or a read) or a default inside an
 # expansion (`${OLLAMA_HOST:-...}`, `:=`, `-`, `=`), with what follows it.
 _OLLAMA_HOST_SET = re.compile(r"(?<![\w$])OLLAMA_HOST(?:=(?!=)|:-|:=|-)[\"']?(\S*)")
-_STARTS_LOOPBACK = re.compile(r"^" + _LOOPBACK + r"(?![\w.])")
+# The whole host must be the loopback name: next comes a port (digits or a substitution) or
+# the end of the word. `localhost://0.0.0.0` and `localhost-x.example` are not loopback.
+_STARTS_LOOPBACK = re.compile(r"^" + _LOOPBACK + r"(?::(?=[\d$])|[\"';)}]|$)")
 
 
 def _ollama_host_not_loopback(text: str) -> bool:

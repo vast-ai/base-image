@@ -2630,7 +2630,9 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage.
 - The image's boot stage takes only the port from whatever `OLLAMA_HOST` holds and exports
   `127.0.0.1:<port>`. It does not try to recognise a public address. An operator can move
-  the port; no value binds Ollama anywhere but loopback.
+  the port; no value set at launch binds Ollama anywhere but loopback.
+- The guarantee runs until the first boot completes. Editing `/etc/environment` or
+  `$WORKSPACE/.env` afterwards is the renter's own change and is not re-checked.
 - A boot stage alone is not enough: a start that skips the stage, or a boot that loads a
   saved `/etc/environment` over the stage's result, would serve the API on every interface
   if the image environment were still upstream's. Found 2026-12-10 on `ollama` (image
