@@ -6324,11 +6324,10 @@ def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
 
 
-# ---- L138: an image that runs Ollama binds it to loopback from the image environment on ----
+# ---- L138: an image that runs Ollama binds it to loopback, host not configurable (ADR 0073) ----
 
 def _ollama_copy(tmp_path, name):
     """A real Ollama image copied aside, so its Dockerfile and overlay can be corrupted."""
-    import shutil
     repo, img = _real(name)
     d = tmp_path / name
     shutil.copytree(img.dir, d)
@@ -6349,32 +6348,31 @@ def test_mut_L138_real_image_without_the_loopback_env_fires(tmp_path, name):
     assert text != img.text and has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
 
 
-def test_mut_L138_a_public_env_value_fires(tmp_path):
+@pytest.mark.parametrize("value", ["0.0.0.0:11434", "http://127.0.0.1:11434", "10.1.2.3:11434", "::"])
+def test_mut_L138_an_env_value_that_is_not_plain_loopback_fires(tmp_path, value):
     repo, img = _ollama_copy(tmp_path, "ollama")
-    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434", "ENV OLLAMA_HOST=0.0.0.0:11434")
+    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434", f"ENV OLLAMA_HOST={value}")
     assert text != img.text and has(replace(img, text=text), repo, "L138", "not a loopback address")
 
 
-def test_mut_L138_real_stage_defaulting_to_all_interfaces_fires(tmp_path):
-    """The shape openwebui shipped: the boot stage defaulted the bind to every interface."""
+# The first is what openwebui shipped. The rest are spellings Ollama accepts for an
+# all-interfaces bind, found one review round at a time while the rule still listed
+# forbidden values; the rule now passes only what begins with a loopback address.
+@pytest.mark.parametrize("line", [
+    "export OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}",
+    "export OLLAMA_HOST=${OLLAMA_HOST:-http://0.0.0.0:21434}",
+    "export OLLAMA_HOST=${OLLAMA_HOST:-[::]:21434}",
+    "export OLLAMA_HOST=${OLLAMA_HOST:-::}",
+    "export OLLAMA_HOST='::'",
+    'OLLAMA_HOST="0.0.0.0:"',
+    'export OLLAMA_HOST="$SOME_OTHER_VARIABLE"',
+    "OLLAMA_HOST=127.0.0.10:21434",
+])
+def test_mut_L138_real_stage_setting_anything_but_loopback_fires(tmp_path, line):
     repo, img = _ollama_copy(tmp_path, "openwebui")
     stage = img.root / "etc/vast_boot.d/05-openwebui-env.sh"
-    stage.write_text(stage.read_text() + "\nexport OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}\n")
-    assert has(img, repo, "L138", "assigns or defaults")
-
-
-def test_L138_leaves_images_without_ollama_alone():
-    repo, img = _real("vllm")
-    assert "L138" not in errs(replace(img, text=img.text + "\nENV OLLAMA_HOST=0.0.0.0:11434\n"), repo)
-
-
-@pytest.mark.parametrize("default", ["http://0.0.0.0:21434", "[::]:21434", "https://0.0.0.0"])
-def test_mut_L138_scheme_and_ipv6_all_interfaces_defaults_fire(tmp_path, default):
-    """Ollama accepts a scheme prefix and IPv6, so `0.0.0.0` is not the only public spelling."""
-    repo, img = _ollama_copy(tmp_path, "openwebui")
-    stage = img.root / "etc/vast_boot.d/05-openwebui-env.sh"
-    stage.write_text(stage.read_text() + "\nexport OLLAMA_HOST=${OLLAMA_HOST:-" + default + "}\n")
-    assert has(img, repo, "L138", "assigns or defaults")
+    stage.write_text(stage.read_text() + "\n" + line + "\n")
+    assert has(img, repo, "L138", "does not begin with a loopback")
 
 
 def test_mut_L138_a_later_continued_env_overriding_loopback_fires(tmp_path):
@@ -6391,25 +6389,34 @@ def test_mut_L138_a_builder_stage_env_does_not_count_for_the_final_stage(tmp_pat
     assert has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
 
 
-def test_L138_a_continued_loopback_env_and_heredoc_data_do_not_fire(tmp_path):
+def test_L138_loopback_assignments_reads_and_heredoc_data_do_not_fire(tmp_path):
     repo, img = _ollama_copy(tmp_path, "ollama")
     text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434\n", "ENV FOO=1 \\\n    OLLAMA_HOST=127.0.0.1:11434\n")
     text += "\nRUN cat > /tmp/notes <<'EOF'\nOLLAMA_HOST=0.0.0.0 is what upstream ships\nEOF\n"
+    stage = img.root / "etc/vast_boot.d/05-ollama-env.sh"
+    stage.write_text(stage.read_text() + '\nOLLAMA_HOST="localhost:${p}"\nx="${OLLAMA_HOST:-}"\n'
+                     '[[ "$OLLAMA_HOST" == 0.0.0.0 ]] && echo "$OLLAMA_HOST=0.0.0.0"\n')
     assert text != img.text and "L138" not in errs(replace(img, text=text), repo)
+
+
+def test_L138_leaves_images_without_ollama_alone():
+    repo, img = _real("vllm")
+    assert "L138" not in errs(replace(img, text=img.text + "\nENV OLLAMA_HOST=0.0.0.0:11434\n"), repo)
 
 
 @pytest.mark.parametrize("name,port", [("ollama", "11434"), ("openwebui", "21434")])
 @pytest.mark.parametrize("given,want", [
-    ("", "127.0.0.1:{p}"), ("0.0.0.0", "127.0.0.1:{p}"), ("0.0.0.0:9999", "127.0.0.1:9999"),
-    ("http://0.0.0.0:9999", "http://127.0.0.1:9999"), ("[::]:9999", "127.0.0.1:9999"),
-    ("https://0.0.0.0", "https://127.0.0.1:{p}"), ("127.0.0.1:9999", "127.0.0.1:9999"),
-    ("10.1.2.3:9999", "10.1.2.3:9999"),
+    ("", "{p}"), ("0.0.0.0", "{p}"), ("0.0.0.0:", "{p}"), ("0.0.0.0:9999", "9999"),
+    ("0.0.0.0:9999/api", "9999"), ("0.0.0.0:9999 ", "9999"), ("::", "{p}"), ("::1", "{p}"),
+    ("[::]:9999", "9999"), ("http://0.0.0.0:9999", "9999"), ("https://0.0.0.0", "{p}"),
+    ("10.1.2.3:9999", "9999"), ("example.com", "{p}"), ("0.0.0.0:abc", "{p}"),
 ])
-def test_L138_real_boot_stage_rewrites_every_all_interfaces_form(tmp_path, name, port, given, want):
-    """The backstop for a value set at launch: run the real stage and read what it exports."""
+def test_L138_real_boot_stage_always_exports_loopback_and_keeps_only_the_port(tmp_path, name, port, given, want):
+    """ADR 0073: whatever OLLAMA_HOST arrives as, the real stage exports 127.0.0.1:<port>."""
     repo, img = _real(name)
     stage = img.root / f"etc/vast_boot.d/05-{name}-env.sh"
-    r = subprocess.run(["bash", "-c", f'. "{stage}" >/dev/null 2>&1; printf %s "$OLLAMA_HOST"'],
+    r = subprocess.run(["bash", "-c", f'. "{stage}" >/dev/null 2>&1; printf %s "$OLLAMA_HOST $OLLAMA_PORT"'],
                        env={"PATH": os.environ["PATH"], "OLLAMA_HOST": given, "WORKSPACE": str(tmp_path),
                             "PORTAL_CONFIG": "x"}, capture_output=True, text=True)
-    assert r.stdout == want.format(p=port)
+    p = want.format(p=port)
+    assert r.stdout == f"127.0.0.1:{p} {p}"

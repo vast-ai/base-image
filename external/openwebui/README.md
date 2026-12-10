@@ -40,7 +40,7 @@ Tags follow the format `<version>` (e.g. `v0.8.2`), matching the upstream Open W
 |----------|---------|-------------|
 | `OLLAMA_MODEL` | (none) | Model to pull at startup (e.g. `llama3.1:8b`) |
 | `OLLAMA_ARGS` | (none) | Extra arguments for `ollama serve` |
-| `OLLAMA_HOST` | `127.0.0.1:21434` | Bind address for Ollama (loopback; reached through Caddy) |
+| `OLLAMA_HOST` | `127.0.0.1:21434` | Ollama's bind. Always loopback; only the port of a value you set is used. Reached through Caddy |
 | `OLLAMA_MODELS` | `$WORKSPACE/ollama/models` | Model storage path |
 | `OPEN_WEBUI_DATA_DIR` | `$WORKSPACE/data` | Open WebUI data directory (database, uploads, cache) |
 | `WEBUI_SECRET_KEY` | (auto-generated) | Secret key for Open WebUI session encryption |

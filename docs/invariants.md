@@ -2622,22 +2622,24 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
 - Not covered: entrypoint launch mode and SSH launch mode were not measured.
 
 
-### An image that runs Ollama binds it to loopback from the image environment on — **GATED (L138)**
+### An image that runs Ollama binds it to loopback, and the host is not configurable — **GATED (L138, ADR 0073)**
 
 - Ollama's API has no authentication. It is reached through Caddy only, which proxies to it
   over localhost.
 - Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`. The image's
-  Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage. The
-  boot stage's rewrite of an all-interfaces value stays as a backstop for a value set at
-  launch.
+  Dockerfile overrides it with `ENV OLLAMA_HOST=127.0.0.1:<port>` in its final stage.
+- The image's boot stage takes only the port from whatever `OLLAMA_HOST` holds and exports
+  `127.0.0.1:<port>`. It does not try to recognise a public address. An operator can move
+  the port; no value binds Ollama anywhere but loopback.
 - A boot stage alone is not enough: a start that skips the stage, or a boot that loads a
-  saved `/etc/environment` over the stage's result, serves the API on every interface.
-  Found 2026-12-10 on `ollama` (image environment uncorrected) and `openwebui` (boot stage
-  defaulted to `0.0.0.0:21434`).
-- No shipped file in the image's overlay, nor its Dockerfile, assigns or defaults
-  `OLLAMA_HOST` to an all-interfaces address. Ollama accepts a scheme prefix and IPv6, so
-  `http://0.0.0.0:<port>` and `[::]:<port>` count, and the boot stages rewrite those forms
-  too (L138, mutation tests on both real images and their real boot stages).
+  saved `/etc/environment` over the stage's result, would serve the API on every interface
+  if the image environment were still upstream's. Found 2026-12-10 on `ollama` (image
+  environment uncorrected) and `openwebui` (boot stage defaulted to `0.0.0.0:21434`).
+- Every assignment or default of `OLLAMA_HOST` in the Dockerfile or the overlay begins with
+  a loopback address. The rule lists what is allowed: a list of forbidden spellings was
+  tried first and missed `http://0.0.0.0`, `[::]`, bare `::`, an empty port and a trailing
+  path, all of which Ollama accepts (L138; mutation tests on both real images, and a test
+  that runs both real boot stages).
 
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 
