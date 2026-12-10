@@ -719,10 +719,11 @@ repository's boot.
   check is not limited (L133, ADR 0024).
 - Slim state lives in `/run/vast-boot/slim.state` and is believed only when its recorded
   PID 1 start time is the current one; the overlay survives a stop and start.
-- Going from slim to full is `vast-boot full`, never `entrypoint.sh` typed in a shell: it
-  waits for the slim boot and starts the full boot with the launch environment. A full boot
-  started from a login shell brings up the same services but hands them that shell's
-  variables (measured 2026-12-02).
+- No command goes from slim to full. A launch with no declared ports gets no reachable
+  services from a full boot, so the instance is a base image that has been set up and
+  nothing more. The full boot on such an instance is `entrypoint.sh` in the on-start and a
+  stop and start, never `entrypoint.sh` typed in a shell: that brings up the same services
+  but hands them the shell's variables (measured 2026-12-02).
 - Opt out: any command in the on-start, or `ENABLE_SLIM_BOOT=false` in the launch
   environment or as an image `ENV`.
 - Not covered by a gate yet: the live bare-launch check the ADR requires at each base

@@ -1,6 +1,6 @@
 """Slim boot (ADR 0070): the rc.local hook, the runner's slim profile, vast-boot, the guide
 preamble and the GPU probe limit, run offline against the real files with their fixed paths
-moved into a sandbox. The mutation tests for L132, L133 and L134 are in test_linter.py."""
+moved into a sandbox. The mutation tests for L137, L133 and L134 are in test_linter.py."""
 import os
 import shutil
 import subprocess
@@ -20,7 +20,7 @@ def _sandbox(tmp_path, src: Path, name: str | None = None) -> Path:
     """Copy `src` with every fixed path it uses moved under tmp_path."""
     text = src.read_text()
     for real in ("/.launch", "/root/onstart.sh", "/run/vast-boot", "/var/log/vast-boot.log",
-                 "/var/log/vast-boot-slim.log", "/var/log/vast-boot-full.log", "/etc/vast_boot.d",
+                 "/var/log/vast-boot-slim.log", "/etc/vast_boot.d",
                  "/opt/instance-tools/bin/entrypoint-slim.sh", "/opt/instance-tools/bin/entrypoint.sh",
                  "/proc/1"):
         text = text.replace(real, f"{tmp_path}{real}")
@@ -217,24 +217,16 @@ def test_state_from_an_earlier_container_start_is_ignored(tmp_path):
     assert run("wait", "1").returncode == 1
 
 
-def test_done_slim_boot_waits_at_once_and_login_notice_names_the_full_boot(tmp_path):
+def test_done_slim_boot_waits_at_once_and_login_notice_says_no_services(tmp_path):
     run = _vast_boot(tmp_path, "status=done\nstage=\npid1_start=100\n")
     assert run("wait", "1").returncode == 0
-    assert "vast-boot full" in run("login-notice").stdout
+    notice = run("login-notice").stdout
+    assert "no services are running" in notice
 
 
-def test_full_is_refused_while_supervisor_runs_and_login_notice_goes_quiet(tmp_path):
+def test_login_notice_goes_quiet_while_supervisor_runs(tmp_path):
     run = _vast_boot(tmp_path, "status=done\nstage=\npid1_start=100\n", supervisor=True)
-    assert "already running" in run("full").stdout
     assert run("login-notice").stdout == ""
-
-
-def test_full_does_not_start_while_the_slim_boot_is_unfinished(tmp_path):
-    """Binding condition 6: no full boot alongside a slim boot in progress."""
-    run = _vast_boot(tmp_path, "status=running\nstage=05-configure-cuda.sh\npid1_start=100\n")
-    r = run("full", "1")
-    assert r.returncode == 1 and "not starting the full boot" in r.stderr
-    assert not (tmp_path / "var/log/vast-boot-full.log").exists()
 
 
 # --- the guide: the full boot's text is unchanged, slim puts a preamble before it --- #
@@ -266,13 +258,13 @@ def test_slim_guide_is_the_preamble_then_the_full_guide_unchanged(tmp_path):
     for banner, word in ((full_banner, "it is the operating guide"), (slim_banner, "SLIM setup")):
         agent_lines = [l for l in banner.splitlines() if l.startswith("AI agents:")]
         assert len(agent_lines) == 1 and word in agent_lines[0]
-    assert "vast-boot full" in slim_banner and "entrypoint.sh" not in slim_banner
+    assert "entrypoint.sh" not in slim_banner
 
 
 def test_preamble_names_what_is_ignored_and_the_opt_out():
     """Binding condition 7 and the ignored launch variables are documented where an agent reads."""
     text = (REPO / "ROOT/opt/instance-tools/slim-guide-preamble.md").read_text()
-    for needle in ("ENABLE_SLIM_BOOT=false", "PROVISIONING_SCRIPT", "HOTFIX_SCRIPT", "vast-boot full", "No ports were declared"):
+    for needle in ("ENABLE_SLIM_BOOT=false", "PROVISIONING_SCRIPT", "HOTFIX_SCRIPT", "/root/onstart.sh", "No ports were declared", "nothing becomes reachable"):
         assert needle in text
 
 

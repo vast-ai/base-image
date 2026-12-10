@@ -58,7 +58,7 @@ if [[ -f "$AGENTS_BASE" ]]; then
     {
         if [[ -n "$slim_preamble" && -r "$slim_preamble" ]]; then
             cat "$slim_preamble"
-            printf '\n=================== guide for a full boot (not all of it applies yet) ===================\n\n'
+            printf '\n=================== guide for a template launch (parts of it do not apply here) ===================\n\n'
         fi
         printf '# Agent guide for this instance\n\n'
         printf 'This single file IS the complete agent guide — the full text of all %d guide(s)\n' "${#guides[@]}"
@@ -124,7 +124,7 @@ if [[ -f "$BANNER" ]]; then
             # One line, same prefix, so the full boot's refresh above replaces it.
             slim_py=""
             [[ -x "/venv/${ACTIVE_VENV:-main}/bin/python" ]] && slim_py=" Python environment for non-interactive commands: /venv/${ACTIVE_VENV:-main}/bin/python."
-            printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance. It ran a SLIM setup: no services are running and no ports were declared.${slim_py} 'vast-boot status' shows boot state; 'vast-boot full' starts the full boot." >> "$BANNER" \
+            printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance. It ran a SLIM setup: no services are running and no ports were declared.${slim_py} 'vast-boot status' shows what ran." >> "$BANNER" \
                 && echo "Wrote slim agent notice in ${BANNER}"
         else
             printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance: it is the operating guide. ('vast-capabilities' shows live state only, not the guide.)" >> "$BANNER" \

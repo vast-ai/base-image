@@ -130,12 +130,11 @@ A launch in SSH or Jupyter mode that supplies no on-start gets a slim boot.
   under an adjustable limit (default 30 s). The wrapper is defined in stage 05 and is a
   pass-through when no limit is set. The forward-compatibility check is not limited.
 - **What the instance says about itself.** On slim, stage 80 writes the agent guide as a fixed
-  preamble (what ran, what is not running, how to check status, how to start the full boot and
-  how to make it permanent), a divider, then today's guide. It skips the capabilities snapshot,
+  preamble (what ran, what is not running, how to check status, and how to get the full boot through
+  the on-start if it is wanted), a divider, then today's guide. It skips the capabilities snapshot,
   and `vast-capabilities` adds a `boot` block to its fallback output. The banner line names the
   slim setup. The full-profile guide is byte-identical to today's.
-- **Readiness.** `vast-boot status`, `vast-boot wait` (always with a timeout), `vast-boot full`
-  (waits for the slim boot, then starts the full boot detached with the launch environment) and
+- **Readiness.** `vast-boot status`, `vast-boot wait` (always with a timeout) and
   a login notice from `/etc/profile.d`, silent on a template launch,
   with a link in `/usr/local/bin` so the command resolves before the environment file exists.
   State is believed only when its recorded PID 1 start time matches the current one.
@@ -203,21 +202,29 @@ preamble argument in stage 80). They are protected by tests, not by construction
    outside. ADR 0024 is not superseded.
 5. **The full profile does no profile parsing.** A fault in the parser, a header or the profile
    library must not be able to change which stages a template boot runs.
-6. **The advertised command for starting the full boot waits for the slim boot and detaches from
-   the session.** A full boot must not be started alongside a slim boot in progress.
+6. **The slim boot offers no command that starts the full boot.** The route to a full boot on
+   such an instance is `entrypoint.sh` in the on-start and a stop and start, and the guide says
+   so. A full boot must not be started alongside a slim boot in progress, and must not be
+   started from a login shell.
 
-   *Evidence, recorded 2026-12-02, from a prototype of the runner, hook and `vast-boot`.* On one
-   machine, an instance that ran the slim boot and then `vast-boot full` was compared with an
-   instance that ran the full boot only: the same services running and stopped, the same
-   listening ports, the same environment names in supervisor and in `/etc/environment`, the
-   same CUDA selection, and one `.bashrc` block, one banner line, one guide and one supervisor.
-   The only difference was the shell nesting counter in supervisor's environment. After
-   `entrypoint.sh` was added to the on-start and the instance stopped and started, the hook was
-   inert, the earlier slim state was ignored, and the instance matched the control exactly.
-   Running `entrypoint.sh` by hand from a login shell after the slim boot brings up the same
-   services but passes the shell's own variables (environment activation, locale, SSH session)
-   to supervisor. The guide and banner therefore name `vast-boot full`, never the bare
-   entrypoint, and the built change keeps this comparison as its live test.
+   *Amended 2026-12-10, before merge.* The change was first built with a `vast-boot full`
+   command that waited for the slim boot and started the full boot detached, with the launch
+   environment. It was removed. A launch with no declared ports gets no reachable services
+   from a full boot: with no portal configuration the portal services skip themselves and only
+   cron stays up, which testers read as a failed boot. Provisioning does not need it either,
+   since the provisioner runs on its own from a shell. What is left is a base image that has
+   been set up, and the guide, banner and login notice now say only that.
+
+   *Evidence, recorded 2026-12-02, from a prototype of the runner and hook.* After
+   `entrypoint.sh` was added to the on-start of an instance that had run the slim boot, and the
+   instance was stopped and started, the hook was inert, the earlier slim state was ignored,
+   and the instance matched one that had only ever run the full boot: the same services
+   running and stopped, the same listening ports, the same environment names in supervisor
+   and in `/etc/environment`, the same CUDA selection, and one `.bashrc` block, one banner
+   line, one guide and one supervisor. Running `entrypoint.sh` by hand from a login shell
+   after the slim boot brings up the same services but passes the shell's own variables
+   (environment activation, locale, SSH session) to supervisor, which is why the guide warns
+   against it.
 7. **The opt-out is documented with the change:** any on-start command, or
    `ENABLE_SLIM_BOOT=false` at launch or as an image `ENV`.
 
@@ -262,7 +269,7 @@ Decided after the counts and the spike, by the decision owner:
 - **Launch variables the slim boot does not act on are named in the guide preamble.** A
   provisioning script or manifest and a hotfix script are handled by stages that stay full only.
   A caller who sets one with no on-start gets no provisioning and no error, so the preamble
-  says so and names the command that starts the full boot.
+  says so and names the command that runs them.
 - **No per-stage markers.** Skipping a stage on the full boot because the slim boot already ran
   it was considered and rejected. Stages are sourced and set shell state that later stages and
   supervisor inherit, so a skipped stage would leave the files right and the services wrong;

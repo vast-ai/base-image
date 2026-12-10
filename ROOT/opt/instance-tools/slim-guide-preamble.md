@@ -1,8 +1,9 @@
 # This instance ran a slim setup
 
 It was launched without a template and without an on-start command, so only the
-setup stages ran. Read this section first; the guide below it was written for a
-full boot and parts of it do not apply until one has run.
+setup stages ran. Read this section first; the guide below it was written for an
+instance launched from a template and parts of it do not apply here. Treat this
+instance as a base image that has been set up, not as one running Vast's services.
 
 What is set up:
 
@@ -23,7 +24,9 @@ What is NOT running:
 - No ports were declared at launch, so a service you start is not reachable from
   outside unless you tunnel to it over SSH.
 - No provisioning. `PROVISIONING_SCRIPT`, a provisioning manifest and
-  `HOTFIX_SCRIPT` are not acted on by the slim setup.
+  `HOTFIX_SCRIPT` are not acted on by the slim setup. Provisioning does not need
+  the services: run `provisioner <manifest.yaml>`, or
+  `PROVISIONING_SCRIPT=<path or URL> provisioner`, yourself when you want it.
 - No TLS certificate, no environment backup, no update of the Vast CLI or portal.
 
 Commands:
@@ -31,10 +34,11 @@ Commands:
 - `vast-boot status` shows what has run.
 - `vast-boot wait` blocks until the slim setup has finished. SSH accepts
   connections before it has, so wait before relying on the items above.
-- `vast-boot full` starts the full boot (services, provisioning) once the slim
-  setup has finished. Use it, not `entrypoint.sh` typed in a shell: it starts the
-  services with the launch environment, not your session's.
-- To get the full boot on every start, put `entrypoint.sh` in the on-start (for a
-  running instance: add that line to `/root/onstart.sh`).
+- There is no command that starts Vast's services on this instance. For the
+  Instance Portal and reachable services, launch from a template.
+- If you do want the full boot here, add `entrypoint.sh` to `/root/onstart.sh` and
+  stop and start the instance. No ports were declared, so the portal services skip
+  themselves and nothing becomes reachable from outside. Do not run `entrypoint.sh`
+  from a shell: the services would be started with your session's environment.
 - To turn the slim setup off, launch with any on-start command, or with
   `ENABLE_SLIM_BOOT=false` in the environment.
