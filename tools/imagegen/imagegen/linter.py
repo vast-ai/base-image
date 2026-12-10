@@ -14,6 +14,7 @@ import os
 import datetime
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -118,7 +119,7 @@ RULES: list[tuple[str, str, str]] = [
     ("L114", ERROR, "An image built on a base that ships `lib/refresh-ca-data.sh` runs it after its last install step and before `env-hash` (the Dockerfiles in `linter.REFRESH_CA_DATA_DOCKERFILES`, widened as each derivative moves to such a base). The base refreshes its own CA data, but every later install can bring a stale copy back: in 2026-10 the pytorch multi images created supplementary venvs after the base's refresh, each bundling an ensurepip pip 25.0.1 whose vendored certifi trusted the compromised eMudhra chains, which blocked the pytorch promotion (ADR 0058)"),
     ("L115", ERROR, "A derivative or external image that overlays one of the CA-trust files (`lib/refresh-ca-data.sh`, `lib/pip-trust-floor.env` under its own `ROOT/opt/instance-tools/`) carries a byte-identical copy of the base's. Derivatives take these files from their dated base, so an image pinned to a base older than a CA-trust fix overlays the current copies as a one-off until the base is rebuilt; but its `COPY ./ROOT /` then shadows the base, and a copy left behind when the base changes again keeps the old floor and the old refresh -- the drift L110 exists to stop, invisible to L110 because L110 reads only the base's paths. Identical, or removed (ADR 0058)"),
     ("L135", ERROR, "A nightly step that builds more than one upstream line (a `for` loop over several tags, one of them a nightly tag) reads each line's age from the image config (`created`) and leaves a stale line out. Upstream stops publishing a nightly line without deleting its tag, so the tag keeps resolving to the last image it got: `vllm/vllm-openai:cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, while `nightly` and `cu135-nightly` moved on. `build-vllm.yml` built every listed line, the frozen cu129 image crashed on boot (`libnvrtc.so.13` missing), its QA cell blocked, and a blocked cell skips the manifest merge for EVERY cell, so no nightly published for weeks with nothing in this tree changed. Read the age from the same config the CUDA label comes from (ADR 0035), leave a line older than the threshold out with a warning, and fail when the age cannot be read or no line is left (ADR 0072). Checked PER STEP, as L087 is. A nightly step with a single upstream tag (vllm-omni, sglang) is out of scope: it has no other line to fall back to"),
-    ("L138", ERROR, "An image that runs `ollama serve` binds it to loopback from the image environment on. Its Dockerfile's final stage sets `ENV OLLAMA_HOST` to a loopback address (`127.0.0.1:<port>`), and no shipped file in its overlay, nor the Dockerfile, assigns or defaults `OLLAMA_HOST` to `0.0.0.0`. Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`; a boot stage that rewrites it is not enough, because anything that skips that stage, or reloads a saved environment over it, serves the API on every interface with no authentication. Ollama is reached through Caddy only."),
+    ("L138", ERROR, "An image that runs `ollama serve` binds it to loopback from the image environment on. Its Dockerfile's final stage sets `ENV OLLAMA_HOST` to a loopback address (`127.0.0.1:<port>`), and no shipped file in its overlay, nor the Dockerfile, assigns or defaults `OLLAMA_HOST` to an all-interfaces address (`0.0.0.0` or `[::]`, with or without a scheme). Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`; a boot stage that rewrites it is not enough, because anything that skips that stage, or reloads a saved environment over it, serves the API on every interface with no authentication. Ollama is reached through Caddy only."),
     ("L136", ERROR, "No code in the repo lists instances through Vast's retired v0 collection endpoint, `GET /api/v0/instances/`. Since 2026-12-07 it answers HTTP 410 `deprecated_endpoint`; the QA reaper died on it every sweep, and test_template.py's startup poll swallowed it as a transient blip on every tick, so every QA attempt idled to the poll timeout and was retried on another rented GPU. List through `/api/v1/instances/` and follow `next_token` (sent back as `after_token`) to the last page: the server returns at most 25 rows a page, and a client that reads one page silently misses the rest. Fires on the full path with no instance id after it and on a relative `/instances/` path in a file whose base URL is v0. The per-instance paths (`/api/v0/instances/{id}/` and below) are live and out of scope. Scans `.py`, `.sh`, `.yml`/`.yaml` and Dockerfiles outside docs, skipping `#` comment lines (prose about the retirement calls nothing); the linter and its own tests carry the pattern as fixtures and are skipped"),
     ("L132", ERROR, "Every `pip install`/`uv pip install` of Ray (`ray` or `ray[...]`, any case) in an image's Dockerfile carries a version spec that excludes Ray 2.61 and every later release -- an upper bound such as `<2.61`, `<=2.60.1` or `==2.60.1`; `<3`, `==2.*`, `~=2.60` or a lower bound alone do not -- and the spec is quoted so the shell does not read `<` as a redirect. Recent upstream vLLM images (0.18 and later) ship no Ray, so the engine freeze these installs are constrained to holds none and an unbounded install took the newest release: Ray 2.61 turned token authentication on by default, `ray start --head` then exits for want of a token, and the engine crash-looped on every host with nothing in this tree changed. The 2.61 ceiling is ADR 0071's temporary pin and moves only with that decision; the build-time assertion in each Dockerfile is the backstop for Ray arriving by any route this rule cannot see (ADR 0071)"),
     ("L131", ERROR, "An external image's Dockerfile puts `/opt/sys-venv/shim` on `ENV PATH` ahead of the inherited `PATH`. When an instance is created in Jupyter launch mode the platform rebuilds the image and runs an unpinned `pip install jupyter ... ipython ...` with the first `pip` on PATH. `tools/convert-non-vast-image.sh` builds `/opt/sys-venv` with those packages already in it and a shim directory exposing its `pip`, so that install lands there and finds nothing to do. Without the shim on PATH the first `pip` is the ENGINE's, and the install changes the engine's own packages on every host, to whatever PyPI holds that day. Measured 2026-11-26 on vllm-omni v0.34.0, the one external image without the entry: the engine ships psutil 6.1.0, the newest ipython requires psutil >= 7, the platform's pip upgraded it in place, and on the instance `/venv/main` pointed at files that no longer existed and the engine could not import psutil. It failed on every draw. The entry was left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds it at boot; the platform's install runs at create, before any boot stage. External only: an image built on our base inherits the entry"),
@@ -2999,9 +3000,31 @@ def check_ai_toolkit_binds_loopback(img: Image) -> Iterable[Finding]:
 # L138 - Ollama's API has no authentication, so its bind address must be loopback in the
 # image's own environment, not only after a boot stage has corrected it.
 _OLLAMA_SERVE = re.compile(r"\bollama\s+serve\b")
-_OLLAMA_HOST_ENV = re.compile(r"^[ \t]*ENV[ \t]+(?:[^\n]*[ \t])?OLLAMA_HOST[= \t]+[\"']?([^\s\"'\\]+)", re.M)
-_OLLAMA_HOST_PUBLIC = re.compile(r"OLLAMA_HOST\s*(?:=|:-|:=|-)\s*[\"']?0\.0\.0\.0")
-_LOOPBACK_HOST = re.compile(r"^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
+_PUBLIC_HOST = r"(?:[A-Za-z][A-Za-z0-9+.-]*://)?(?:0\.0\.0\.0|\[::\]|\[0:0:0:0:0:0:0:0\])"
+_OLLAMA_HOST_PUBLIC = re.compile(r"OLLAMA_HOST\s*(?:=|:-|:=|-)\s*[\"']?" + _PUBLIC_HOST)
+_LOOPBACK_HOST = re.compile(r"^(?:[A-Za-z][A-Za-z0-9+.-]*://)?(127\.0\.0\.1|localhost|\[::1\])(:\d+)?/?$")
+
+
+def _final_stage_env(instrs, name: str) -> str | None:
+    """The value the final stage's ENV instructions leave `name` with, or None if none sets it."""
+    last_from = max((n for n, i in enumerate(instrs) if i.cmd == "FROM"), default=0)
+    value = None
+    for ins in instrs[last_from:]:
+        if ins.cmd != "ENV":
+            continue
+        try:
+            words = shlex.split(ins.value)
+        except ValueError:
+            words = ins.value.split()
+        if words and "=" not in words[0]:          # legacy `ENV KEY value...`
+            if words[0] == name:
+                value = " ".join(words[1:])
+            continue
+        for w in words:
+            k, _, v = w.partition("=")
+            if k == name:
+                value = v
+    return value
 
 
 def _overlay_text_files(img: Image) -> list[Path]:
@@ -3017,25 +3040,27 @@ def check_ollama_binds_loopback(img: Image) -> Iterable[Finding]:
     texts = {p: p.read_text(errors="replace") for p in files}
     if not any(_OLLAMA_SERVE.search(t) for t in texts.values()):
         return
-    final = img.text[max(0, img.text.rfind("\nFROM ")):]
-    values = _OLLAMA_HOST_ENV.findall(final)
-    if not values:
+    instrs = parse(img.text)
+    value = _final_stage_env(instrs, "OLLAMA_HOST")
+    if value is None:
         yield Finding("L138", ERROR, img.name, "Dockerfile",
                       "runs `ollama serve` but the final stage sets no `ENV OLLAMA_HOST`; the image "
                       "environment must already be loopback (`127.0.0.1:<port>`), a boot stage "
                       "that corrects it later is not enough (L138)")
-    elif not _LOOPBACK_HOST.match(values[-1]):
+    elif not _LOOPBACK_HOST.match(value):
         yield Finding("L138", ERROR, img.name, "Dockerfile",
-                      f"`ENV OLLAMA_HOST={values[-1]}` is not a loopback address (L138)")
-    for src, text in [(img.dockerfile, img.text), *texts.items()]:
+                      f"`ENV OLLAMA_HOST={value}` is not a loopback address (L138)")
+    msg = ("assigns or defaults `OLLAMA_HOST` to an all-interfaces address; Ollama has no "
+           "authentication and is reached through Caddy only (L138)")
+    # Instructions, not physical lines: a continued ENV is one assignment, and heredoc data
+    # is not a command.
+    for ins in instrs:
+        if ins.cmd in ("ENV", "ARG", "RUN") and _OLLAMA_HOST_PUBLIC.search(ins.exec or ins.value):
+            yield Finding("L138", ERROR, img.name, f"Dockerfile:{ins.line}", msg)
+    for src, text in texts.items():
         for n, line in enumerate(text.splitlines(), 1):
-            if line.lstrip().startswith("#"):
-                continue
-            if _OLLAMA_HOST_PUBLIC.search(line):
-                rel = "Dockerfile" if src == img.dockerfile else str(src.relative_to(img.dir))
-                yield Finding("L138", ERROR, img.name, f"{rel}:{n}",
-                              "assigns or defaults `OLLAMA_HOST` to 0.0.0.0; Ollama has no "
-                              "authentication and is reached through Caddy only (L138)")
+            if not line.lstrip().startswith("#") and _OLLAMA_HOST_PUBLIC.search(line):
+                yield Finding("L138", ERROR, img.name, f"{src.relative_to(img.dir)}:{n}", msg)
 
 
 # L092 - a curl that writes a file must use --fail, or an HTTP error body becomes the

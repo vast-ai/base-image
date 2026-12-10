@@ -2635,7 +2635,9 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   Found 2026-12-10 on `ollama` (image environment uncorrected) and `openwebui` (boot stage
   defaulted to `0.0.0.0:21434`).
 - No shipped file in the image's overlay, nor its Dockerfile, assigns or defaults
-  `OLLAMA_HOST` to `0.0.0.0` (L138, mutation tests on both real images).
+  `OLLAMA_HOST` to an all-interfaces address. Ollama accepts a scheme prefix and IPv6, so
+  `http://0.0.0.0:<port>` and `[::]:<port>` count, and the boot stages rewrite those forms
+  too (L138, mutation tests on both real images and their real boot stages).
 
 ### An image that installs Ray bounds its version from above — **GATED (L132)**
 

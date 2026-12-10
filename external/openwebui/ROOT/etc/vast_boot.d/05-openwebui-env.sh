@@ -12,12 +12,14 @@ export MODEL_NAME="${OLLAMA_MODEL:-$MODEL_NAME}"
 export OLLAMA_MODEL="$MODEL_NAME"
 
 # Bind Ollama to loopback ONLY, on the internal port (Caddy proxies external 11434 ->
-# internal 21434 over localhost). Its API has no authentication. An all-interfaces host is
-# rewritten to loopback, keeping the port; any other value set by the operator stands.
-case "${OLLAMA_HOST:-}" in
-    ""|0.0.0.0)  OLLAMA_HOST="127.0.0.1:21434" ;;
-    0.0.0.0:*)   OLLAMA_HOST="127.0.0.1:${OLLAMA_HOST##*:}" ;;
-esac
+# internal 21434 over localhost). Its API has no authentication.
+# All-interfaces in any form Ollama accepts (bare, with a port, with a scheme, IPv6) becomes
+# loopback, keeping the scheme and port. Any other address set by the operator stands.
+if [[ -z "${OLLAMA_HOST:-}" ]]; then
+    OLLAMA_HOST="127.0.0.1:21434"
+elif [[ "$OLLAMA_HOST" =~ ^([A-Za-z][A-Za-z0-9+.-]*://)?(0\.0\.0\.0|\[::\]|\[0:0:0:0:0:0:0:0\])(:([0-9]+))?/?$ ]]; then
+    OLLAMA_HOST="${BASH_REMATCH[1]}127.0.0.1:${BASH_REMATCH[4]:-21434}"
+fi
 export OLLAMA_HOST
 export OLLAMA_PORT=${OLLAMA_HOST##*:}
 

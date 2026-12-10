@@ -6366,3 +6366,50 @@ def test_mut_L138_real_stage_defaulting_to_all_interfaces_fires(tmp_path):
 def test_L138_leaves_images_without_ollama_alone():
     repo, img = _real("vllm")
     assert "L138" not in errs(replace(img, text=img.text + "\nENV OLLAMA_HOST=0.0.0.0:11434\n"), repo)
+
+
+@pytest.mark.parametrize("default", ["http://0.0.0.0:21434", "[::]:21434", "https://0.0.0.0"])
+def test_mut_L138_scheme_and_ipv6_all_interfaces_defaults_fire(tmp_path, default):
+    """Ollama accepts a scheme prefix and IPv6, so `0.0.0.0` is not the only public spelling."""
+    repo, img = _ollama_copy(tmp_path, "openwebui")
+    stage = img.root / "etc/vast_boot.d/05-openwebui-env.sh"
+    stage.write_text(stage.read_text() + "\nexport OLLAMA_HOST=${OLLAMA_HOST:-" + default + "}\n")
+    assert has(img, repo, "L138", "assigns or defaults")
+
+
+def test_mut_L138_a_later_continued_env_overriding_loopback_fires(tmp_path):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    text = img.text + "\nENV FOO=1 \\\n    OLLAMA_HOST=0.0.0.0:11434\n"
+    assert has(replace(img, text=text), repo, "L138", "not a loopback address")
+
+
+def test_mut_L138_a_builder_stage_env_does_not_count_for_the_final_stage(tmp_path):
+    """A lower-case `from` still starts a stage: loopback set before it is not the final stage's."""
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434\n", "") + "\n"
+    text = "FROM scratch AS early\nENV OLLAMA_HOST=127.0.0.1:11434\n" + text.replace("\nFROM ", "\nfrom ")
+    assert has(replace(img, text=text), repo, "L138", "sets no `ENV OLLAMA_HOST`")
+
+
+def test_L138_a_continued_loopback_env_and_heredoc_data_do_not_fire(tmp_path):
+    repo, img = _ollama_copy(tmp_path, "ollama")
+    text = img.text.replace("ENV OLLAMA_HOST=127.0.0.1:11434\n", "ENV FOO=1 \\\n    OLLAMA_HOST=127.0.0.1:11434\n")
+    text += "\nRUN cat > /tmp/notes <<'EOF'\nOLLAMA_HOST=0.0.0.0 is what upstream ships\nEOF\n"
+    assert text != img.text and "L138" not in errs(replace(img, text=text), repo)
+
+
+@pytest.mark.parametrize("name,port", [("ollama", "11434"), ("openwebui", "21434")])
+@pytest.mark.parametrize("given,want", [
+    ("", "127.0.0.1:{p}"), ("0.0.0.0", "127.0.0.1:{p}"), ("0.0.0.0:9999", "127.0.0.1:9999"),
+    ("http://0.0.0.0:9999", "http://127.0.0.1:9999"), ("[::]:9999", "127.0.0.1:9999"),
+    ("https://0.0.0.0", "https://127.0.0.1:{p}"), ("127.0.0.1:9999", "127.0.0.1:9999"),
+    ("10.1.2.3:9999", "10.1.2.3:9999"),
+])
+def test_L138_real_boot_stage_rewrites_every_all_interfaces_form(tmp_path, name, port, given, want):
+    """The backstop for a value set at launch: run the real stage and read what it exports."""
+    repo, img = _real(name)
+    stage = img.root / f"etc/vast_boot.d/05-{name}-env.sh"
+    r = subprocess.run(["bash", "-c", f'. "{stage}" >/dev/null 2>&1; printf %s "$OLLAMA_HOST"'],
+                       env={"PATH": os.environ["PATH"], "OLLAMA_HOST": given, "WORKSPACE": str(tmp_path),
+                            "PORTAL_CONFIG": "x"}, capture_output=True, text=True)
+    assert r.stdout == want.format(p=port)
