@@ -6494,6 +6494,40 @@ def test_mut_L138_a_server_started_from_any_other_file_fires(tmp_path, rel, body
     assert has(img, repo, "L138", "a line other than exactly")
 
 
+@pytest.mark.parametrize("rel,body", [
+    ("opt/start_ollama.py", 'import subprocess\nsubprocess.Popen(["ollama", "serve"])\n'),
+    ("opt/start_ollama.py", "import subprocess\nsubprocess.Popen([\n    'ollama',\n    'serve',\n])\n"),
+])
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_a_start_written_as_an_argument_list_fires(tmp_path, name, port, rel, body):
+    """Beside the real launcher, so the image still has its canonical pair."""
+    repo, img = _ollama_copy(tmp_path, name)
+    (img.root / rel).parent.mkdir(parents=True, exist_ok=True)
+    (img.root / rel).write_text(body)
+    assert has(img, repo, "L138", "a line other than exactly")
+
+
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_a_second_start_split_by_a_backslash_fires(tmp_path, name, port):
+    """`ollama \\` then `serve` is one command to the shell; read line by line it is neither."""
+    repo, img = _ollama_copy(tmp_path, name)
+    _launcher(img).write_text(_launcher(img).read_text() + '\n. "${utils}/environment.sh"\nollama \\\n    serve &\n')
+    assert has(img, repo, "L138", "a line other than exactly")
+
+
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_a_source_line_swallowed_by_a_continued_line_fires(tmp_path, name, port):
+    """A line ending in a backslash makes the source line its argument, so the normaliser never runs."""
+    repo, img = _ollama_copy(tmp_path, name)
+    _edit(_launcher(img), _SRC + _SERVE, "echo starting \\\n" + _SRC + _SERVE)
+    assert has(img, repo, "L138", "the statement before `ollama serve`")
+
+
+def test_L138_code_lines_join_as_the_shell_does():
+    lines = L._code_lines("a \\\nb\n# c \\\nd\n\ne \\\\\nf\n")
+    assert lines == [(1, "a b"), (4, "d"), (6, "e \\\\"), (7, "f")]
+
+
 def test_mut_L138_an_ollama_image_whose_overlay_never_starts_it_fires(tmp_path):
     """Upstream's own ENTRYPOINT would start it, with upstream's bind."""
     repo, img = _ollama_copy(tmp_path, "ollama")
