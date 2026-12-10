@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 sync_home() {
     if [[ "${sync_home_to_workspace}" = "true" ]]; then

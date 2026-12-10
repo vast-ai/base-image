@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Fix unsloth data symlinks after workspace sync (36-sync-workspace.sh).
 # At build time, ~/.unsloth → /opt/workspace-internal/unsloth.  The workspace

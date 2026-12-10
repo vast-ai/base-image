@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Default portal configuration (ADR 0002). The launch template overrides
 # PORTAL_CONFIG; this baked default lets the image self-describe its ports.

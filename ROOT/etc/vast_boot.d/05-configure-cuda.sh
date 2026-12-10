@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 # CUDA Forward Compatibility: datacenter GPUs with Volta+ and compat libs present
 # Consumer class GPUs can rely on minor version compatibility, but forward compatibility must be removed first
@@ -31,6 +32,21 @@ cuda_version_gt() {
 # healthy. /etc persists on the container's overlay, so a record written here
 # survives as long as the instance does.
 CUDA_COMPAT_ESTABLISHED_MARKER=/etc/vast-cuda-compat-established
+
+# GPU queries on the slim profile run under a limit (ADR 0070). The slim boot runs
+# beside a caller's SSH session and nothing supervises it, so a query against a
+# driver that never answers must not hold it forever. The runner sets the limit
+# for the slim profile only; with none set this is a plain call, which keeps the
+# full profile exactly as it was. The forward-compatibility check in
+# try_forward_compat is deliberately NOT wrapped: cutting it short would record a
+# transient fault as "no forward compatibility" (ADR 0024).
+_vast_probe() {
+    if [[ -n "${_vast_probe_limit:-}" ]]; then
+        timeout "${_vast_probe_limit}" "$@"
+    else
+        "$@"
+    fi
+}
 
 try_forward_compat() {
     local LATEST_CUDA="$1" MAX_CUDA="$2"
@@ -153,7 +169,7 @@ configure_cuda() {
     # a pin, and failed open to the compat lib. Two copies of that heuristic is
     # how one defect ships twice.
     local MAX_CUDA
-    MAX_CUDA=$(/opt/instance-tools/bin/cuda-driver-version --native 2>/dev/null || true)
+    MAX_CUDA=$(_vast_probe /opt/instance-tools/bin/cuda-driver-version --native 2>/dev/null || true)
 
     # Escape hatch. --native refuses rather than guessing, and a refusal aborts
     # CUDA configuration for the whole session — correct, but it leaves an
@@ -211,9 +227,9 @@ configure_cuda() {
     [[ -z "$LD_LIBRARY_PATH" ]] && unset LD_LIBRARY_PATH
 
     # Gather host GPU info
-    local GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n1)
-    local CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1)
-    local DRIVER_VER=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1)
+    local GPU_NAME=$(_vast_probe nvidia-smi --query-gpu=name --format=csv,noheader | head -n1)
+    local CC=$(_vast_probe nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1)
+    local DRIVER_VER=$(_vast_probe nvidia-smi --query-gpu=driver_version --format=csv,noheader | head -n1)
     # MAX_CUDA was resolved and validated at the top of this function, BEFORE
     # anything destructive ran. Deliberately not re-read here.
 

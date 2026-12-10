@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Environment variables to be used by sglang serve and for terminal operation
 

@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Default portal configuration for AIO Studio
 if [[ -z $PORTAL_CONFIG ]]; then

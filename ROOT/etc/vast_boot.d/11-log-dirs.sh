@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 # Ensure log directories exist and are world-writable so that
 # non-root supervisor services can write log files.

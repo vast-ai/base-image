@@ -6249,6 +6249,84 @@ def test_L130_passes_a_constrained_install_and_what_is_not_an_install_there(tmp_
     assert not _codes(_l130_tree(tmp_path, script=line + "\n"), "L130")
 
 
+# --- L137 / L133 / L134: the slim boot (ADR 0070) ------------------------------------------------------------------ #
+
+_SLIM_REPO = find_repo_root(Path(__file__).resolve())
+
+
+def _slim_tree(tmp_path) -> Path:
+    work = tmp_path / "base-image"
+    shutil.copytree(_SLIM_REPO / "ROOT", work / "ROOT", symlinks=True)
+    shutil.copytree(_SLIM_REPO / "derivatives/llama-cpp", work / "derivatives/llama-cpp", symlinks=True)
+    shutil.copy(_SLIM_REPO / "Dockerfile", work / "Dockerfile")
+    return work
+
+
+def _slim_where(findings) -> list[str]:
+    return sorted({f.path.split(":")[0] for f in findings})
+
+
+def test_L137_L133_L134_real_tree_is_clean():
+    assert list(L.check_boot_stages_declare_profiles(_SLIM_REPO)) == []
+    assert list(L.check_slim_stages_probe_the_gpu_through_the_wrapper(_SLIM_REPO)) == []
+    assert list(L.check_rc_local_is_the_slim_hook(_SLIM_REPO)) == []
+
+
+def test_L137_a_stage_without_a_header_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    st = work / "ROOT/etc/vast_boot.d/65-supervisor-launch.sh"
+    st.write_text(st.read_text().replace("# vast-boot-profiles: full\n", ""))
+    assert _slim_where(L.check_boot_stages_declare_profiles(work)) == ["ROOT/etc/vast_boot.d/65-supervisor-launch.sh"]
+
+
+def test_L137_a_header_without_full_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    st = work / "ROOT/etc/vast_boot.d/11-log-dirs.sh"
+    st.write_text(st.read_text().replace("# vast-boot-profiles: full slim", "# vast-boot-profiles: slim"))
+    assert _slim_where(L.check_boot_stages_declare_profiles(work)) == ["ROOT/etc/vast_boot.d/11-log-dirs.sh"]
+
+
+def test_L137_an_image_stage_declaring_slim_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    st = next((work / "derivatives/llama-cpp/ROOT/etc/vast_boot.d").glob("*.sh"))
+    st.write_text(st.read_text().replace("# vast-boot-profiles: full", "# vast-boot-profiles: full slim"))
+    assert _slim_where(L.check_boot_stages_declare_profiles(work)) == [str(st.relative_to(work))]
+
+
+def test_L133_an_unwrapped_query_in_a_slim_stage_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    st = work / "ROOT/etc/vast_boot.d/05-configure-cuda.sh"
+    st.write_text(st.read_text().replace("$(_vast_probe nvidia-smi --query-gpu=name", "$(nvidia-smi --query-gpu=name"))
+    assert _slim_where(L.check_slim_stages_probe_the_gpu_through_the_wrapper(work)) == ["ROOT/etc/vast_boot.d/05-configure-cuda.sh"]
+
+
+def test_L133_an_unwrapped_driver_version_call_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    st = work / "ROOT/etc/vast_boot.d/05-configure-cuda.sh"
+    st.write_text(st.read_text().replace("_vast_probe /opt/instance-tools/bin/cuda-driver-version", "/opt/instance-tools/bin/cuda-driver-version"))
+    assert _slim_where(L.check_slim_stages_probe_the_gpu_through_the_wrapper(work)) == ["ROOT/etc/vast_boot.d/05-configure-cuda.sh"]
+
+
+@pytest.mark.parametrize("mutate", [
+    lambda t: t.replace("vast-slim-boot-hook", "some-hook"),
+    lambda t: t.replace("    return 0\n}", "    exit 0\n}", 1),
+    lambda t: t.replace("entrypoint-slim.sh", "entrypoint.sh"),
+])
+def test_L134_a_broken_hook_fires(tmp_path, mutate):
+    work = _slim_tree(tmp_path)
+    hook = work / "ROOT/etc/rc.local"
+    hook.write_text(mutate(hook.read_text()))
+    assert _slim_where(L.check_rc_local_is_the_slim_hook(work)) == ["ROOT/etc/rc.local"]
+
+
+def test_L134_a_second_writer_fires(tmp_path):
+    work = _slim_tree(tmp_path)
+    df = work / "derivatives/llama-cpp/Dockerfile"
+    df.write_text(df.read_text() + "\nRUN echo 'entrypoint.sh' > /etc/rc.local\n")
+    (work / "derivatives/llama-cpp/ROOT/etc/rc.local").write_text("#!/bin/bash\n")
+    assert _slim_where(L.check_rc_local_is_the_slim_hook(work)) == ["derivatives/llama-cpp/Dockerfile",
+                                                                "derivatives/llama-cpp/ROOT/etc/rc.local"]
+
 
 # ---- L136: the retired v0 instance-list endpoint ----
 

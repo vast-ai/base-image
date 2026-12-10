@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Provision the instance using the declarative provisioner.
 # Handles both PROVISIONING_MANIFEST (YAML) and PROVISIONING_SCRIPT (legacy bash scripts).

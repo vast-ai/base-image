@@ -1,0 +1,27 @@
+#!/bin/bash
+# vast-slim-boot-hook (ADR 0070). The platform's launch script runs this file before the
+# on-start in SSH and Jupyter launch modes. When the launch supplied no on-start, start the
+# slim boot. The platform may execute or source this file, so: no `exit`, no top-level
+# `return`, no shell options, every variable defaulted, and the function always succeeds.
+_vast_slim_boot_hook() {
+    local log=/var/log/vast-boot.log onstart=/root/onstart.sh state_dir=/run/vast-boot
+    local slim=/opt/instance-tools/bin/entrypoint-slim.sh enabled="${ENABLE_SLIM_BOOT:-true}"
+    _vast_slim_note() { echo "$(date -u +%FT%TZ) rc.local: $1" >> "$log" 2>/dev/null || true; }
+    if [[ ! -e /.launch ]]; then _vast_slim_note "inert: not a platform SSH/Jupyter launch"; return 0; fi
+    if [[ "${enabled,,}" == "false" ]]; then _vast_slim_note "inert: ENABLE_SLIM_BOOT=false"; return 0; fi
+    if [[ ! -r "$onstart" ]]; then _vast_slim_note "inert: no readable on-start"; return 0; fi
+    if grep -qvE '^[[:space:]]*(#.*)?$' "$onstart" 2>/dev/null; then
+        _vast_slim_note "inert: the on-start has commands"; return 0
+    fi
+    if [[ ! -x "$slim" ]]; then _vast_slim_note "inert: slim entrypoint missing"; return 0; fi
+    mkdir -p "$state_dir" 2>/dev/null || true
+    printf 'status=queued\npid1_start=%s\n' "$(stat -c %Y /proc/1 2>/dev/null || true)" \
+        > "$state_dir/slim.state" 2>/dev/null || true
+    _vast_slim_note "starting the slim boot (empty on-start)"
+    # A log that cannot be opened must not stop the boot: the redirection would fail first.
+    local out=/var/log/vast-boot-slim.log
+    { : >> "$out"; } 2>/dev/null || out=/dev/null
+    ( setsid "$slim" >> "$out" 2>&1 < /dev/null & ) || true
+    return 0
+}
+_vast_slim_boot_hook || true

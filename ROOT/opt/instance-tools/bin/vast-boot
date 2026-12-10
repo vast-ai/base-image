@@ -1,0 +1,37 @@
+#!/bin/bash
+# vast-boot (ADR 0070): report on, or wait for, the boot of this instance.
+#   vast-boot status          what has run
+#   vast-boot wait [SECONDS]  block until the slim boot is done (default 300)
+#   vast-boot login-notice    one line for an interactive login, only while it matters
+STATE=/run/vast-boot/slim.state
+_get() { sed -n "s/^$1=//p" "$STATE" 2>/dev/null | head -n 1; }
+_current() { [[ -f "$STATE" && "$(_get pid1_start)" == "$(stat -c %Y /proc/1 2>/dev/null)" ]]; }
+_full_running() { pgrep -x supervisord > /dev/null 2>&1; }
+_slim_status() { if _current; then _get status; else echo none; fi; }
+_wait() {
+    local limit="${1:-300}" t=0
+    while (( t < limit )); do
+        case "$(_slim_status)" in done) return 0 ;; none) _full_running && return 0 ;; esac
+        sleep 1; t=$((t + 1))
+    done
+    return 1
+}
+case "${1:-status}" in
+    status)
+        s=$(_slim_status)
+        if [[ "$s" == running ]]; then echo "slim boot: running ($(_get stage))"; else echo "slim boot: $s"; fi
+        if _full_running; then echo "full boot: supervisor is running"; else echo "full boot: not started"; fi
+        ;;
+    wait)
+        _wait "${2:-300}" || { echo "vast-boot: timed out; slim boot is $(_slim_status) $(_get stage)" >&2; exit 1; }
+        ;;
+    login-notice)
+        # Silent unless a slim boot belongs to this container start. Never fails a login.
+        case "$(_slim_status)" in
+            queued|running) echo "vast-boot: the slim setup is still running. 'vast-boot wait' blocks until it is done." ;;
+            done) _full_running || echo "vast-boot: slim setup only; it started no services. See ~/AGENTS.md." ;;
+        esac
+        exit 0
+        ;;
+    *) echo "usage: vast-boot status | wait [seconds] | login-notice" >&2; exit 2 ;;
+esac

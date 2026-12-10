@@ -58,6 +58,9 @@ REQUIRED_LABEL_KEYS = ["org.opencontainers.image.source", "org.opencontainers.im
 # GENERATED from this (see rules_markdown / `imagegen rules`), and a test fails if
 # they drift, so the docs can never silently disagree with the enforced checks.
 RULES: list[tuple[str, str, str]] = [
+    ("L134", ERROR, "`ROOT/etc/rc.local` is the slim-boot hook and nothing else touches the file. The platform's launch script runs `/etc/rc.local` before the on-start in SSH and Jupyter launch modes, and it may execute or source it. So the file carries the marker `vast-slim-boot-hook`, contains no `exit` statement (an `exit` in a sourced file would end the platform's launch shell), starts `/opt/instance-tools/bin/entrypoint-slim.sh` and no other entrypoint or boot script, and no Dockerfile, overlay or build script in the repository writes `/etc/rc.local` (a second writer would replace the hook, or run a full boot from it). ADR 0070"),
+    ("L133", ERROR, "A boot stage that declares the `slim` profile reaches the GPU only through `_vast_probe`: every `nvidia-smi` query and every `cuda-driver-version` call in it is written `_vast_probe <command>`. The slim boot runs beside a caller's SSH session with nothing supervising it, so a query against a driver that never answers must end at the limit the runner sets for that profile. `command -v nvidia-smi` is not a query. The forward-compatibility check (`cuInit`) is not covered and must stay unbounded (ADR 0024). ADR 0070"),
+    ("L137", ERROR, "Every boot stage (`*/etc/vast_boot.d/*.sh`, in `ROOT/`, `ROOT_BASE/` and every image overlay) declares its boot profiles in its first five lines as `# vast-boot-profiles: <names>`, the names are `full` and optionally `slim`, and `full` is always present. The slim boot runs only stages that declare `slim`; a stage with no header is skipped by it silently, and a stage that left out `full` would read as slim-only, which does not exist (the full boot runs every stage and reads no header). Only stages in the shared `ROOT/etc/vast_boot.d` may declare `slim`: an image's own stage sets values the slim boot deliberately does not apply. ADR 0070"),
     ("L001", ERROR, "Exactly 3 LABEL key=value pairs, including the required keys"),
     ("L002", ERROR, "`env-hash > /.env_hash` is the final RUN (executed shell, not heredoc data)"),
     ("L003", ERROR, "A local `COPY ./ROOT /` is present"),
@@ -5074,6 +5077,106 @@ def check_upstream_arches_come_from_the_artifact(repo: Path) -> Iterable[Finding
                               "merges amd64 and arm64 whether or not both were built (L129)")
 
 
+def _boot_stage_files(repo: Path) -> list[Path]:
+    return sorted(p for p in repo.rglob("etc/vast_boot.d/*.sh")
+                  if ".git" not in p.parts and "node_modules" not in p.parts)
+
+
+_PROFILE_HEADER = re.compile(r"^# vast-boot-profiles:(.*)$", re.M)
+
+
+def _stage_profiles(path: Path) -> list[str] | None:
+    """The profiles a stage declares in its first five lines, or None with no header."""
+    head = "\n".join(path.read_text(errors="replace").splitlines()[:5])
+    m = _PROFILE_HEADER.search(head)
+    return m.group(1).split() if m else None
+
+
+def check_boot_stages_declare_profiles(repo: Path) -> Iterable[Finding]:
+    """L137 (repo) -- every boot stage declares its profiles, and `full` is one of them (ADR 0070)."""
+    for st in _boot_stage_files(repo):
+        rel = str(st.relative_to(repo))
+        profiles = _stage_profiles(st)
+        if profiles is None:
+            yield Finding("L137", ERROR, "repo", rel,
+                          "no `# vast-boot-profiles:` header in the first five lines (L137)")
+            continue
+        unknown = sorted(set(profiles) - {"full", "slim"})
+        if unknown:
+            yield Finding("L137", ERROR, "repo", rel,
+                          f"unknown boot profile(s) {unknown}; the profiles are `full` and `slim` (L137)")
+        if "full" not in profiles:
+            yield Finding("L137", ERROR, "repo", rel,
+                          "the header does not include `full`; every stage runs on the full boot (L137)")
+        if "slim" in profiles and not rel.startswith("ROOT/etc/vast_boot.d/"):
+            yield Finding("L137", ERROR, "repo", rel,
+                          "only stages in the shared ROOT/etc/vast_boot.d may declare `slim` (L137)")
+
+
+_GPU_QUERY = re.compile(r"(?<![\w/-])(nvidia-smi|(?:/opt/instance-tools/bin/)?cuda-driver-version)(?=\s|$)")
+
+
+def check_slim_stages_probe_the_gpu_through_the_wrapper(repo: Path) -> Iterable[Finding]:
+    """L133 (repo) -- a stage on the slim profile queries the GPU only through `_vast_probe` (ADR 0070)."""
+    for st in _boot_stage_files(repo):
+        if "slim" not in (_stage_profiles(st) or []):
+            continue
+        rel = str(st.relative_to(repo))
+        for n, line in enumerate(st.read_text(errors="replace").splitlines(), 1):
+            if line.lstrip().startswith("#"):
+                continue
+            for m in _GPU_QUERY.finditer(line):
+                before = line[:m.start()].rstrip()
+                if before.endswith("_vast_probe") or re.search(r"command\s+-v$", before):
+                    continue
+                yield Finding("L133", ERROR, "repo", f"{rel}:{n}",
+                              f"`{m.group(1)}` is called without `_vast_probe` in a stage on the slim profile (L133)")
+
+
+RC_LOCAL = "ROOT/etc/rc.local"
+_RC_LOCAL_WRITE = re.compile(r"(>>?\s*/etc/rc\.local\b|\b(?:cp|mv|install|ln|tee)\b[^\n|;&]*\s/etc/rc\.local\b"
+                             r"|^\s*(?:COPY|ADD)\b[^\n]*\s/etc/rc\.local\s*$)", re.M)
+
+
+def check_rc_local_is_the_slim_hook(repo: Path) -> Iterable[Finding]:
+    """L134 (repo) -- ROOT/etc/rc.local is the slim-boot hook and has one writer (ADR 0070)."""
+    hook = repo / RC_LOCAL
+    if not hook.is_file():
+        yield Finding("L134", ERROR, "repo", RC_LOCAL, "missing; it is the slim-boot hook (L134)")
+    else:
+        text = hook.read_text(errors="replace")
+        code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+        if "vast-slim-boot-hook" not in text:
+            yield Finding("L134", ERROR, "repo", RC_LOCAL, "the marker `vast-slim-boot-hook` is missing (L134)")
+        if re.search(r"(^\s*|[;&|{(]\s*|\bthen\s+|\bdo\s+|\belse\s+)exit\b", code, re.M):
+            yield Finding("L134", ERROR, "repo", RC_LOCAL,
+                          "contains `exit`; the platform may source this file, and an exit would end its launch shell (L134)")
+        if "/opt/instance-tools/bin/entrypoint-slim.sh" not in code:
+            yield Finding("L134", ERROR, "repo", RC_LOCAL, "does not start entrypoint-slim.sh (L134)")
+        for other in ("entrypoint.sh", "boot_default.sh", "boot_custom.sh"):
+            if re.search(rf"(?<![\w-]){re.escape(other)}\b", code):
+                yield Finding("L134", ERROR, "repo", RC_LOCAL,
+                              f"refers to `{other}`; the hook starts the slim entrypoint and nothing else (L134)")
+    for path in sorted(repo.rglob("*")):
+        rel = path.relative_to(repo)
+        if not path.is_file() or ".git" in rel.parts or "node_modules" in rel.parts or rel.parts[0] == "docs":
+            continue
+        s_rel = str(rel)
+        if s_rel != RC_LOCAL and s_rel.endswith("etc/rc.local"):
+            yield Finding("L134", ERROR, "repo", s_rel, "a second /etc/rc.local; only ROOT/ ships one (L134)")
+            continue
+        if not (path.name.startswith("Dockerfile") or path.suffix in (".sh", ".yml", ".yaml")):
+            continue
+        if s_rel.startswith("tools/imagegen/") or s_rel == RC_LOCAL:
+            continue
+        try:
+            body = path.read_text(errors="replace")
+        except OSError:
+            continue
+        if "/etc/rc.local" in body and _RC_LOCAL_WRITE.search(body):
+            yield Finding("L134", ERROR, "repo", s_rel, "writes /etc/rc.local; the hook in ROOT/ is its only writer (L134)")
+
+
 # ---- L136: the retired v0 instance-list endpoint ---------------------------------
 #
 # Vast retired `GET /api/v0/instances/` without notice (HTTP 410 `deprecated_endpoint`,
@@ -5140,6 +5243,9 @@ REPO_CHECKS: list[Callable[[Path], Iterable[Finding]]] = [
     check_base_defaults_are_dated,
     check_refresh_ca_data_ends_installs, check_ca_trust_overlays_match_base,
     check_xcaddy_with_is_versioned,
+    check_boot_stages_declare_profiles, check_slim_stages_probe_the_gpu_through_the_wrapper,
+    check_rc_local_is_the_slim_hook,
+
     check_no_v0_instance_list]
 
 

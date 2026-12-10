@@ -694,6 +694,41 @@ nothing. It self-skips when the flags are off, which is correct for every other
 image, so `base-qa` names it in `INSTANCE_TEST_REQUIRE_PASS` where that would be
 a hole (ADR 0019).
 
+### A launch with no on-start gets the slim boot, and only that launch — **GATED (L137, L133, L134) + enforced by test (ADR 0070)**
+
+In SSH and Jupyter launch modes the platform replaces the image's entrypoint with its own
+launch script, which runs `/etc/rc.local` and then the on-start. A template's on-start calls
+`entrypoint.sh`; a launch with no template and no on-start used to run none of this
+repository's boot.
+
+- `ROOT/etc/rc.local` is the hook. It acts only when the platform's launch script is
+  present, `ENABLE_SLIM_BOOT` is not `false`, and `/root/onstart.sh` exists with no line
+  that is neither blank nor a comment. Then it starts `entrypoint-slim.sh` detached.
+  Otherwise it logs one line to `/var/log/vast-boot.log` and does nothing. The platform may
+  execute or source the file, so it has no `exit`, sets no shell options and always
+  succeeds (L134; `tests/test_slim_boot.py`).
+- The slim boot runs the stages whose header names `slim`: `05`, `10`, `11`, `12`, `36`,
+  `45`, `46`, `47`, `80`. It starts no service and declares no port. Every stage in the
+  tree declares its profiles, `full` always among them, and only shared stages may declare
+  `slim` (L137).
+- **The full boot reads no header and writes no state.** Nothing in the slim machinery can
+  change which stages a template launch runs. `test_full_profile_runs_every_stage_and_writes_no_state`
+  holds this.
+- A stage on the slim profile queries the GPU only through `_vast_probe`, which the runner
+  limits on that profile (default 30 s, `VAST_SLIM_PROBE_LIMIT`). The forward-compatibility
+  check is not limited (L133, ADR 0024).
+- Slim state lives in `/run/vast-boot/slim.state` and is believed only when its recorded
+  PID 1 start time is the current one; the overlay survives a stop and start.
+- No command goes from slim to full. A launch with no declared ports gets no reachable
+  services from a full boot, so the instance is a base image that has been set up and
+  nothing more. The full boot on such an instance is `entrypoint.sh` in the on-start and a
+  stop and start, never `entrypoint.sh` typed in a shell: that brings up the same services
+  but hands them the shell's variables (measured 2026-12-02).
+- Opt out: any command in the on-start, or `ENABLE_SLIM_BOOT=false` in the launch
+  environment or as an image `ENV`.
+- Not covered by a gate yet: the live bare-launch check the ADR requires at each base
+  promotion is run by hand, not by the promotion workflow.
+
 ### The launch environment is written to /etc/environment literally — **enforced by test (ADR 0052)**
 
 `10-prep-env.sh` dumps the launch env into `/etc/environment`, which the boot shell,

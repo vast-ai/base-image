@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Default portal configuration
 if [[ -z $PORTAL_CONFIG ]]; then

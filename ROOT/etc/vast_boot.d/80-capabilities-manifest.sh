@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 
 # Make the agent-facing capability surface discoverable:
 #   1. /etc/vast_capabilities.json  — static snapshot for FS-only/offline agents
@@ -22,7 +23,8 @@ AGENTS_GUIDE=/etc/vast-agents-guide.md
 
 # --- 1. Static capability snapshot (best-effort) ---
 SNAPSHOT_PY='import json; from capabilities import assemble_static; print(json.dumps(assemble_static(), indent=2))'
-if [[ -x "$PORTAL_PYTHON" ]]; then
+# Skipped on the slim profile (ADR 0070): the snapshot describes services, and none run.
+if [[ "${boot_profile:-full}" != "slim" && -x "$PORTAL_PYTHON" ]]; then
     if ( cd /opt/portal-aio && "$PORTAL_PYTHON" -c "$SNAPSHOT_PY" > "$CAP_JSON" 2>/dev/null ); then
         echo "Wrote ${CAP_JSON}"
     else
@@ -48,7 +50,16 @@ if [[ -f "$AGENTS_BASE" ]]; then
             *) guides+=("$g") ;;
         esac
     done < <(ls "$AGENTS_DIR"/*.md 2>/dev/null | sort)
+    # On the slim profile the guide opens with a fixed preamble saying what ran and what
+    # did not, so the text below it (written for a full boot) is never read as a
+    # description of this instance. Unset on the full profile: the guide is unchanged.
+    slim_preamble=""
+    [[ "${boot_profile:-full}" == "slim" ]] && slim_preamble=/opt/instance-tools/slim-guide-preamble.md
     {
+        if [[ -n "$slim_preamble" && -r "$slim_preamble" ]]; then
+            cat "$slim_preamble"
+            printf '\n=================== guide for a template launch (parts of it do not apply here) ===================\n\n'
+        fi
         printf '# Agent guide for this instance\n\n'
         printf 'This single file IS the complete agent guide — the full text of all %d guide(s)\n' "${#guides[@]}"
         printf 'is concatenated below (the same files also live individually under %s/, but you\n' "$AGENTS_DIR"
@@ -109,8 +120,16 @@ if [[ -f "$BANNER" ]]; then
         # Imperative, single directive — no "or" (which let agents treat the guide and
         # vast-capabilities as interchangeable and skip the guide). Reading the guide is
         # the instruction; vast-capabilities is called out as live state, not a substitute.
-        printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance: it is the operating guide. ('vast-capabilities' shows live state only, not the guide.)" >> "$BANNER" \
-            && echo "Refreshed agent notice in ${BANNER}"
+        if [[ "${boot_profile:-full}" == "slim" ]]; then
+            # One line, same prefix, so the full boot's refresh above replaces it.
+            slim_py=""
+            [[ -x "/venv/${ACTIVE_VENV:-main}/bin/python" ]] && slim_py=" Python environment for non-interactive commands: /venv/${ACTIVE_VENV:-main}/bin/python."
+            printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance. It ran a SLIM setup, which started no services.${slim_py} 'vast-boot status' shows what ran." >> "$BANNER" \
+                && echo "Wrote slim agent notice in ${BANNER}"
+        else
+            printf '%s\n' "AI agents: READ /etc/vast-agents-guide.md (also linked as ./AGENTS.md) before acting on or describing this instance: it is the operating guide. ('vast-capabilities' shows live state only, not the guide.)" >> "$BANNER" \
+                && echo "Refreshed agent notice in ${BANNER}"
+        fi
     else
         echo "Agent banner suppressed (ENABLE_AGENT_BANNER=false)"
     fi

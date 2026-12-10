@@ -35,6 +35,12 @@ Local counterparts to CI. Model: **staging namespace → prod namespace via reta
   - `etc/vast_boot.d/` — ordered boot sequence (`NN-name.sh`), run by
     `boot_default.sh`: configure-cuda → prep-env → … → supervisor-launch →
     instance-test → manifests → supervisor-wait. `first_boot/` runs once.
+  - `etc/rc.local` — the slim-boot hook (ADR 0070). The platform's launch script runs it
+    before the on-start in SSH and Jupyter launch modes; with no on-start command it starts
+    `entrypoint-slim.sh` (`boot_default.sh --profile slim`), which runs only the stages
+    whose `# vast-boot-profiles:` header names `slim`. `vast-boot status|wait|full` reports
+    on and extends that boot; `opt/instance-tools/slim-guide-preamble.md` opens the agent
+    guide on such an instance.
   - `opt/instance-tools/bin/` — PATH executables: `entrypoint.sh`, `boot_default.sh`,
     `provisioner`, `vast-capabilities`, `env-hash`, `jupyter`, etc.
   - `opt/instance-tools/lib/provisioner/` — **Python** package (`python -m provisioner`):

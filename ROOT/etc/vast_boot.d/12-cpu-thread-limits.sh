@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full slim
 # 12-cpu-thread-limits.sh — container-aware CPU thread caps (ADR 0014).
 #
 # A Vast instance is a cgroup-limited container. On some hosts the container sees

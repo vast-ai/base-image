@@ -1,4 +1,5 @@
 #!/bin/bash
+# vast-boot-profiles: full
 
 # Ports whose app needs Caddy's localhost rewrite (ADR 0043).
 # Wan2GP: its launcher runs wgp.py on ${WAN2GP_PORT:-17861}.
