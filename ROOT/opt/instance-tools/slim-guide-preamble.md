@@ -17,12 +17,15 @@ What is set up:
   `/venv/main/bin/python` (or `/venv/main/bin/pip`) by path.
 - SSH access for the `user` account, and git safe directories for the workspace.
 
-What is NOT running:
+What the slim setup did not do:
 
-- No services. Supervisor, the Instance Portal, Caddy, Jupyter, Syncthing and any
-  application this image provides have not been started.
-- No ports were declared at launch, so a service you start is not reachable from
-  outside unless you tunnel to it over SSH.
+- It started no services. Supervisor, the Instance Portal, Caddy, Syncthing and any
+  application this image provides have not been started by it. In Jupyter launch
+  mode the platform runs its own Jupyter server, which is not ours.
+- It does not know what is reachable from outside. A launch can map ports without
+  an on-start, so do not assume a service you start is private: check
+  `env | grep VAST_TCP_PORT` for mapped ports and `ss -ltn` for listeners, and
+  bind to 127.0.0.1 unless you mean the service to be public.
 - No provisioning. `PROVISIONING_SCRIPT`, a provisioning manifest and
   `HOTFIX_SCRIPT` are not acted on by the slim setup. Provisioning does not need
   the services: run `provisioner <manifest.yaml>`, or
@@ -35,10 +38,10 @@ Commands:
 - `vast-boot wait` blocks until the slim setup has finished. SSH accepts
   connections before it has, so wait before relying on the items above.
 - There is no command that starts Vast's services on this instance. For the
-  Instance Portal and reachable services, launch from a template.
+  Instance Portal and its services, launch from a template.
 - If you do want the full boot here, add `entrypoint.sh` to `/root/onstart.sh` and
-  stop and start the instance. No ports were declared, so the portal services skip
-  themselves and nothing becomes reachable from outside. Do not run `entrypoint.sh`
-  from a shell: the services would be started with your session's environment.
+  stop and start the instance. The portal services start only for what
+  `PORTAL_CONFIG` names, and are reachable only on ports the launch mapped; with
+  neither they skip themselves. Do not run `entrypoint.sh` from a shell: the services would be started with your session's environment.
 - To turn the slim setup off, launch with any on-start command, or with
   `ENABLE_SLIM_BOOT=false` in the environment.

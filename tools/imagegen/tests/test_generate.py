@@ -140,6 +140,14 @@ def test_pytorch_has_ref_guard_and_install_between_snapshots(tmp_path):
     assert pre < fill < post, "install marker must sit between the pre/post snapshots"
 
 
+def test_generated_boot_stage_declares_its_profiles(tmp_path):
+    """A generated external image must pass the repo-level profile check, which lint_image does not run."""
+    from imagegen.linter import check_boot_stages_declare_profiles
+    _gen_repo(tmp_path)
+    assert (tmp_path / "external/myext/ROOT/etc/vast_boot.d/05-myext-env.sh").exists()
+    assert not list(check_boot_stages_declare_profiles(tmp_path))
+
+
 def test_external_has_shell_and_env(tmp_path):
     """External must declare bash SHELL (it uses bashisms) and the convert ENV block."""
     _gen_repo(tmp_path)

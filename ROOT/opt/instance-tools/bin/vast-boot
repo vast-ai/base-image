@@ -29,7 +29,7 @@ case "${1:-status}" in
         # Silent unless a slim boot belongs to this container start. Never fails a login.
         case "$(_slim_status)" in
             queued|running) echo "vast-boot: the slim setup is still running. 'vast-boot wait' blocks until it is done." ;;
-            done) _full_running || echo "vast-boot: slim setup only, no services are running; see ~/AGENTS.md." ;;
+            done) _full_running || echo "vast-boot: slim setup only; it started no services. See ~/AGENTS.md." ;;
         esac
         exit 0
         ;;

@@ -257,6 +257,7 @@ See `/LICENSES.md` in the image for license details and file locations. <<<
 # external only: PORTAL_CONFIG ports are NOT internal+10000 by rule (invariants §3),
 # and must match the app's real bind port (§4) — so they are FILL markers, not baked.
 _BOOT_ENV = '''#!/bin/bash
+# vast-boot-profiles: full
 if [[ -z $PORTAL_CONFIG ]]; then
   # >>> FILL: real internal:external ports + path for @@LABEL@@ (ports must match the app's bind port) <<<
   export PORTAL_CONFIG="localhost:1111:11111:/:Instance Portal|localhost:CHANGEPORT:CHANGEPORT:/:@@LABEL@@"

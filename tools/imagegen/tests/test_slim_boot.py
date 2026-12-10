@@ -221,7 +221,7 @@ def test_done_slim_boot_waits_at_once_and_login_notice_says_no_services(tmp_path
     run = _vast_boot(tmp_path, "status=done\nstage=\npid1_start=100\n")
     assert run("wait", "1").returncode == 0
     notice = run("login-notice").stdout
-    assert "no services are running" in notice
+    assert "started no services" in notice
 
 
 def test_login_notice_goes_quiet_while_supervisor_runs(tmp_path):
@@ -264,7 +264,7 @@ def test_slim_guide_is_the_preamble_then_the_full_guide_unchanged(tmp_path):
 def test_preamble_names_what_is_ignored_and_the_opt_out():
     """Binding condition 7 and the ignored launch variables are documented where an agent reads."""
     text = (REPO / "ROOT/opt/instance-tools/slim-guide-preamble.md").read_text()
-    for needle in ("ENABLE_SLIM_BOOT=false", "PROVISIONING_SCRIPT", "HOTFIX_SCRIPT", "/root/onstart.sh", "No ports were declared", "nothing becomes reachable"):
+    for needle in ("ENABLE_SLIM_BOOT=false", "PROVISIONING_SCRIPT", "HOTFIX_SCRIPT", "/root/onstart.sh", "VAST_TCP_PORT", "ss -ltn"):
         assert needle in text
 
 
@@ -292,5 +292,5 @@ def test_probe_is_a_plain_call_with_no_limit():
 def test_the_forward_compatibility_check_is_not_limited():
     """Binding condition 4 / ADR 0024."""
     text = (REPO / "ROOT/etc/vast_boot.d/05-configure-cuda.sh").read_text()
-    line = next(l for l in text.splitlines() if "cuInit" in l or 'LD_LIBRARY_PATH="$COMPAT_DIR" python3' in l)
+    line = next(l for l in text.splitlines() if 'LD_LIBRARY_PATH="$COMPAT_DIR" python3' in l)
     assert "_vast_probe" not in line and "timeout" not in line
