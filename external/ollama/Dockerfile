@@ -35,6 +35,11 @@ RUN \
 
 ### Begin Ollama specific configuration ###
 
+# Ollama's API has no authentication and is reached through Caddy only. Upstream bakes
+# OLLAMA_HOST=0.0.0.0:11434, so the image environment is corrected here and not only by
+# the boot stage: a start that skips that stage must still get a loopback bind (L138).
+ENV OLLAMA_HOST=127.0.0.1:11434
+
 # Install Model UI (lightweight web interface) — chat only by default
 ENV MODEL_UI_CHAT_CAPS=all
 COPY --from=base_image_source tools/model-ui /opt/model-ui

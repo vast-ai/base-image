@@ -13,17 +13,11 @@ export OLLAMA_MODEL="$MODEL_NAME"
 
 # Bind Ollama to loopback ONLY (on its native port 11434). External access is via the
 # authenticated Caddy edge, which proxies external 21434 -> internal 11434 over localhost.
-# The upstream image bakes `ENV OLLAMA_HOST=0.0.0.0:11434`, so a plain `:-` default would
-# never fire (the var is already set). Rewrite an all-interfaces host to loopback, keeping
-# the port — a 0.0.0.0 bind, combined with the upstream `EXPOSE 11434`, would leave the API
-# reachable unauthenticated, bypassing Caddy token auth. An operator can still set a
-# non-0.0.0.0 OLLAMA_HOST to override.
-case "${OLLAMA_HOST:-}" in
-    ""|0.0.0.0)  OLLAMA_HOST="127.0.0.1:11434" ;;
-    0.0.0.0:*)   OLLAMA_HOST="127.0.0.1:${OLLAMA_HOST##*:}" ;;
-esac
-export OLLAMA_HOST
-export OLLAMA_PORT=${OLLAMA_HOST##*:}
+# The upstream image bakes `ENV OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`; a public
+# bind would leave the API reachable unauthenticated, bypassing Caddy token auth.
+# The bind host is not configurable (ADR 0073): only the port is kept. The launcher sources
+# the same file again directly before it starts the server, which is what decides the bind.
+. /opt/instance-tools/lib/ollama-loopback.sh
 
 # Model UI connects to the Ollama API
 export MODEL_UI_API_BASE=${MODEL_UI_API_BASE:-http://localhost:${OLLAMA_PORT}}

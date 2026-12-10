@@ -11,9 +11,11 @@ fi
 export MODEL_NAME="${OLLAMA_MODEL:-$MODEL_NAME}"
 export OLLAMA_MODEL="$MODEL_NAME"
 
-# Bind to internal port (Caddy proxies external 11434 -> internal 21434)
-export OLLAMA_HOST=${OLLAMA_HOST:-0.0.0.0:21434}
-export OLLAMA_PORT=${OLLAMA_HOST##*:}
+# Bind Ollama to loopback ONLY, on the internal port (Caddy proxies external 11434 ->
+# internal 21434 over localhost). Its API has no authentication.
+# The bind host is not configurable (ADR 0073): only the port is kept. The launcher sources
+# the same file again directly before it starts the server, which is what decides the bind.
+. /opt/instance-tools/lib/ollama-loopback.sh
 
 # Persistent model storage in workspace
 export OLLAMA_MODELS="${OLLAMA_MODELS:-${WORKSPACE:-/workspace}/ollama/models}"

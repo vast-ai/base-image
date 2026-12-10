@@ -38,6 +38,9 @@ RUN \
 
 # Override upstream default (http://host.docker.internal:11434) — Ollama is local on 21434
 ENV OLLAMA_BASE_URL=http://localhost:21434
+# The bundled Ollama has no authentication and is reached through Caddy only, so it binds
+# loopback from the image environment on (L138).
+ENV OLLAMA_HOST=127.0.0.1:21434
 
 # Copy Supervisor configuration and startup scripts
 COPY ./ROOT /

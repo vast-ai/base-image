@@ -16,7 +16,11 @@ while [ -f "/.provisioning" ]; do
     sleep 10
 done
 
-# Launch Ollama in the background, wait for readiness, then pull the model if configured
+# Launch Ollama in the background, wait for readiness, then pull the model if configured.
+# These two lines are a pinned pair (ADR 0073, L138): the bind is forced to loopback and the
+# server starts on the very next statement, with nothing between them and nothing added to
+# either line.
+. /opt/instance-tools/lib/ollama-loopback.sh || exit 1
 ollama serve ${OLLAMA_ARGS:-} 2>&1 &
 OLLAMA_PID=$!
 

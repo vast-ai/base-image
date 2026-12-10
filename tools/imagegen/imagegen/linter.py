@@ -14,6 +14,7 @@ import os
 import datetime
 import json
 import re
+import shlex
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Iterable
@@ -118,6 +119,7 @@ RULES: list[tuple[str, str, str]] = [
     ("L114", ERROR, "An image built on a base that ships `lib/refresh-ca-data.sh` runs it after its last install step and before `env-hash` (the Dockerfiles in `linter.REFRESH_CA_DATA_DOCKERFILES`, widened as each derivative moves to such a base). The base refreshes its own CA data, but every later install can bring a stale copy back: in 2026-10 the pytorch multi images created supplementary venvs after the base's refresh, each bundling an ensurepip pip 25.0.1 whose vendored certifi trusted the compromised eMudhra chains, which blocked the pytorch promotion (ADR 0058)"),
     ("L115", ERROR, "A derivative or external image that overlays one of the CA-trust files (`lib/refresh-ca-data.sh`, `lib/pip-trust-floor.env` under its own `ROOT/opt/instance-tools/`) carries a byte-identical copy of the base's. Derivatives take these files from their dated base, so an image pinned to a base older than a CA-trust fix overlays the current copies as a one-off until the base is rebuilt; but its `COPY ./ROOT /` then shadows the base, and a copy left behind when the base changes again keeps the old floor and the old refresh -- the drift L110 exists to stop, invisible to L110 because L110 reads only the base's paths. Identical, or removed (ADR 0058)"),
     ("L135", ERROR, "A nightly step that builds more than one upstream line (a `for` loop over several tags, one of them a nightly tag) reads each line's age from the image config (`created`) and leaves a stale line out. Upstream stops publishing a nightly line without deleting its tag, so the tag keeps resolving to the last image it got: `vllm/vllm-openai:cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, while `nightly` and `cu135-nightly` moved on. `build-vllm.yml` built every listed line, the frozen cu129 image crashed on boot (`libnvrtc.so.13` missing), its QA cell blocked, and a blocked cell skips the manifest merge for EVERY cell, so no nightly published for weeks with nothing in this tree changed. Read the age from the same config the CUDA label comes from (ADR 0035), leave a line older than the threshold out with a warning, and fail when the age cannot be read or no line is left (ADR 0072). Checked PER STEP, as L087 is. A nightly step with a single upstream tag (vllm-omni, sglang) is out of scope: it has no other line to fall back to"),
+    ("L138", ERROR, "An image that runs Ollama binds it to loopback by structure, and the host part of `OLLAMA_HOST` is not configurable (ADR 0073). Four obligations, none of which reads what a shell assignment evaluates to. (1) The Dockerfile's final stage sets `ENV OLLAMA_HOST` exactly once, to the literal `127.0.0.1:<port>`, and the name appears in no other Dockerfile instruction. (2) The image ships `/opt/instance-tools/lib/ollama-loopback.sh`, identical to the text the linter holds with that port as its default; it keeps only the port and exports `127.0.0.1:<port>`, and fails closed. (3) Every command in the overlay that starts the server is exactly the line `ollama serve ${OLLAMA_ARGS:-} 2>&1 &`, and the statement before it is exactly the line `. /opt/instance-tools/lib/ollama-loopback.sh || exit 1`, so nothing runs between them. Lines are read as the shell reads them, with a backslash joining a line to the next, and a start written as an argument list or spread over several lines counts as a start. (4) As a tripwire for accidental edits, `OLLAMA_HOST` appears in no other code line of the overlay. The rule applies to any image whose overlay starts Ollama (`serve` or its alias `start`, in a text file of any suffix), whose Dockerfile takes Ollama from upstream, or that ships the normaliser. It guards against honest regression in what the image ships; shell written to hide the name is a review matter. Upstream `ollama/ollama` bakes `OLLAMA_HOST=0.0.0.0:11434` and `EXPOSE 11434`, and the API has no authentication; it is reached through Caddy only."),
     ("L136", ERROR, "No code in the repo lists instances through Vast's retired v0 collection endpoint, `GET /api/v0/instances/`. Since 2026-12-07 it answers HTTP 410 `deprecated_endpoint`; the QA reaper died on it every sweep, and test_template.py's startup poll swallowed it as a transient blip on every tick, so every QA attempt idled to the poll timeout and was retried on another rented GPU. List through `/api/v1/instances/` and follow `next_token` (sent back as `after_token`) to the last page: the server returns at most 25 rows a page, and a client that reads one page silently misses the rest. Fires on the full path with no instance id after it and on a relative `/instances/` path in a file whose base URL is v0. The per-instance paths (`/api/v0/instances/{id}/` and below) are live and out of scope. Scans `.py`, `.sh`, `.yml`/`.yaml` and Dockerfiles outside docs, skipping `#` comment lines (prose about the retirement calls nothing); the linter and its own tests carry the pattern as fixtures and are skipped"),
     ("L132", ERROR, "Every `pip install`/`uv pip install` of Ray (`ray` or `ray[...]`, any case) in an image's Dockerfile carries a version spec that excludes Ray 2.61 and every later release -- an upper bound such as `<2.61`, `<=2.60.1` or `==2.60.1`; `<3`, `==2.*`, `~=2.60` or a lower bound alone do not -- and the spec is quoted so the shell does not read `<` as a redirect. Recent upstream vLLM images (0.18 and later) ship no Ray, so the engine freeze these installs are constrained to holds none and an unbounded install took the newest release: Ray 2.61 turned token authentication on by default, `ray start --head` then exits for want of a token, and the engine crash-looped on every host with nothing in this tree changed. The 2.61 ceiling is ADR 0071's temporary pin and moves only with that decision; the build-time assertion in each Dockerfile is the backstop for Ray arriving by any route this rule cannot see (ADR 0071)"),
     ("L131", ERROR, "An external image's Dockerfile puts `/opt/sys-venv/shim` on `ENV PATH` ahead of the inherited `PATH`. When an instance is created in Jupyter launch mode the platform rebuilds the image and runs an unpinned `pip install jupyter ... ipython ...` with the first `pip` on PATH. `tools/convert-non-vast-image.sh` builds `/opt/sys-venv` with those packages already in it and a shim directory exposing its `pip`, so that install lands there and finds nothing to do. Without the shim on PATH the first `pip` is the ENGINE's, and the install changes the engine's own packages on every host, to whatever PyPI holds that day. Measured 2026-11-26 on vllm-omni v0.34.0, the one external image without the entry: the engine ships psutil 6.1.0, the newest ipython requires psutil >= 7, the platform's pip upgraded it in place, and on the instance `/venv/main` pointed at files that no longer existed and the engine could not import psutil. It failed on every draw. The entry was left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds it at boot; the platform's install runs at create, before any boot stage. External only: an image built on our base inherits the entry"),
@@ -2995,6 +2997,219 @@ def check_ai_toolkit_binds_loopback(img: Image) -> Iterable[Finding]:
                       "bind; an unrecognised shape must be FATAL")
 
 
+# L138 - Ollama's API has no authentication, so on an image that runs it the bind is forced
+# to loopback by STRUCTURE, never by judging what a shell assignment evaluates to (ADR 0073).
+#
+# An earlier form of this rule checked the value of every `OLLAMA_HOST=` assignment with a
+# regex. Five review rounds each found another string that passed (a scheme prefix, a space
+# inside quotes, a substituted port, `+=`, `printf -v`, a nameref): a pattern over shell text
+# cannot decide what a word expands to. So the rule checks four things it CAN decide exactly:
+# one literal ENV, one pinned file, one pinned pair of lines, and where a name appears.
+#
+# What it guards: honest regression in what the image ships. Shell written to hide the name
+# (`eval`, a constructed variable name, a renamed binary) is a matter for review, not for
+# this rule, and a renter's own later edits are theirs.
+_OLLAMA_NORMALISER_REL = "opt/instance-tools/lib/ollama-loopback.sh"
+_OLLAMA_SOURCE_LINE = ". /opt/instance-tools/lib/ollama-loopback.sh || exit 1"
+_OLLAMA_SERVE_LINE = "ollama serve ${OLLAMA_ARGS:-} 2>&1 &"
+# `ollama serve`, its alias `ollama start`, and the same two words as adjacent items of an
+# argument list (`["ollama", "serve"]`), on one line or across several.
+_OLLAMA_STARTS_SERVER = re.compile(r"\bollama[\"']?(?:\s|,)+[\"']?(?:serve|start)\b")
+_OLLAMA_IN_DOCKERFILE = re.compile(r"ollama/ollama|ollama-linux-|ollama\.com/install")
+_OLLAMA_ENV_VALUE = re.compile(r"^127\.0\.0\.1:([1-9]\d{0,4})$")
+_OLLAMA_NORMALISER_CANON = '''#!/bin/bash
+# Sourced, not run. Ollama's API has no authentication, so on this image it binds loopback
+# and is reached through Caddy only (ADR 0073).
+#
+# The host part of OLLAMA_HOST is not configurable: whatever it holds, only its port is kept
+# and the bind is 127.0.0.1. Nothing here tries to recognise a public address; Ollama
+# accepts too many spellings of one.
+#
+# The launcher sources this directly before it starts the server, so a value that arrives
+# from the launch environment, /etc/environment or the workspace .env is corrected. The
+# boot stage sources it too, for the port.
+#
+# This file is pinned: the linter holds its exact text and only the default port differs
+# between images (L138). Change both together.
+_ollama_addr="${OLLAMA_HOST:-}"
+_ollama_addr="${_ollama_addr#*://}"          # scheme
+_ollama_addr="${_ollama_addr%%/*}"           # path
+_ollama_addr="${_ollama_addr//[[:space:]]/}"
+_ollama_port=""
+case "$_ollama_addr" in
+    *]:*)  _ollama_port="${_ollama_addr##*]:}" ;;   # [v6]:port
+    *:*:*) ;;                                       # bare IPv6, which carries no port
+    *:*)   _ollama_port="${_ollama_addr##*:}" ;;    # host:port
+esac
+if ! [[ "$_ollama_port" =~ ^[1-9][0-9]{0,4}$ ]] || (( _ollama_port > 65535 )); then
+    _ollama_port=@PORT@
+fi
+export OLLAMA_HOST="127.0.0.1:${_ollama_port}"
+export OLLAMA_PORT="${_ollama_port}"
+# Fail closed. The exports above do not take effect on a variable something earlier made
+# read-only, and the caller must not start the server on whatever value that left behind.
+if [[ "${OLLAMA_HOST:-}" != "127.0.0.1:${_ollama_port}" || "${OLLAMA_PORT:-}" != "${_ollama_port}" ]]; then
+    echo "FATAL: could not set OLLAMA_HOST to 127.0.0.1:${_ollama_port}; refusing to continue" >&2
+    unset _ollama_addr _ollama_port
+    return 1
+fi
+unset _ollama_addr _ollama_port
+'''
+
+
+def _overlay_text_files(img: Image) -> dict[Path, str]:
+    """Every text file in the image's overlay except Markdown, whatever its suffix."""
+    out: dict[Path, str] = {}
+    if img.root is None:
+        return out
+    for p in sorted(img.root.rglob("*")):
+        if not p.is_file() or p.suffix == ".md" or p.stat().st_size > 1_000_000:
+            continue
+        try:
+            out[p] = p.read_text()
+        except (UnicodeDecodeError, OSError):
+            continue
+    return out
+
+
+def _code_lines(text: str) -> list[tuple[int, str]]:
+    """Logical code lines: blank and comment lines dropped, and a line ending in a backslash
+    joined to the next, as the shell joins them. Each keeps the number of its first line.
+
+    Physical lines are not enough. `ollama \\` followed by `serve` is one command, and a line
+    ending in a backslash swallows the line after it, so a source line that follows one is
+    an argument to something else and never runs. A line ending in `&&`, `||` or `|` also
+    continues: after `true ||` the source line is skipped."""
+    out: list[tuple[int, str]] = []
+    start, buf = 0, None
+    for n, line in enumerate(text.splitlines(), 1):
+        if buf is None:
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            start, buf = n, ""
+        buf += line
+        if len(buf) - len(buf.rstrip("\\")) & 1:      # an odd run of backslashes continues the line
+            buf = buf[:-1]
+            continue
+        if buf.rstrip().endswith(("&&", "||", "|")):   # so does a trailing operator: `true ||`
+            buf += "\n"                               # then the source line never runs it
+            continue
+        out.append((start, buf))
+        buf = None
+    if buf is not None:
+        out.append((start, buf))
+    return out
+
+
+def _final_stage_env(instrs, name: str) -> list[str]:
+    """Every value the final stage's ENV instructions give `name`, in order."""
+    last_from = max((n for n, i in enumerate(instrs) if i.cmd == "FROM"), default=0)
+    values = []
+    for ins in instrs[last_from:]:
+        if ins.cmd != "ENV":
+            continue
+        try:
+            words = shlex.split(ins.value)
+        except ValueError:
+            words = ins.value.split()
+        if words and "=" not in words[0]:          # legacy `ENV KEY value...`
+            if words[0] == name:
+                values.append(" ".join(words[1:]))
+            continue
+        values += [w.partition("=")[2] for w in words if w.partition("=")[0] == name]
+    return values
+
+
+def check_ollama_binds_loopback(img: Image) -> Iterable[Finding]:
+    """L138 - an image that runs Ollama binds it to loopback, by structure (ADR 0073)."""
+    texts = _overlay_text_files(img)
+    normaliser = (img.root / _OLLAMA_NORMALISER_REL) if img.root else None
+    instrs = parse(img.text)
+    starts = [(p, n, l) for p, t in texts.items() if p != normaliser
+              for n, l in _code_lines(t) if _OLLAMA_STARTS_SERVER.search(l)]
+    starts += [(p, 0, "") for p, t in texts.items() if p != normaliser
+               if any("\n" in m.group(0) for m in
+                      _OLLAMA_STARTS_SERVER.finditer("\n".join(l for _, l in _code_lines(t))))]
+    if not (starts or _OLLAMA_IN_DOCKERFILE.search(img.text)
+            or (normaliser is not None and normaliser.exists())):
+        return
+
+    def rel(p: Path) -> str:
+        return str(p.relative_to(img.dir))
+
+    # 1. The image environment: one literal loopback ENV in the final stage, and the name
+    #    in no other Dockerfile instruction (heredoc bodies included).
+    values = _final_stage_env(instrs, "OLLAMA_HOST")
+    port = None
+    if len(values) != 1:
+        yield Finding("L138", ERROR, img.name, "Dockerfile",
+                      f"the final stage must set `ENV OLLAMA_HOST=127.0.0.1:<port>` exactly once; "
+                      f"found {len(values)} (L138)")
+    else:
+        m = _OLLAMA_ENV_VALUE.match(values[0])
+        if not m or int(m.group(1)) > 65535:
+            yield Finding("L138", ERROR, img.name, "Dockerfile",
+                          f"`ENV OLLAMA_HOST={values[0]}` is not the literal `127.0.0.1:<port>` (L138)")
+        else:
+            port = m.group(1)
+    last_from = max((n for n, i in enumerate(instrs) if i.cmd == "FROM"), default=0)
+    for n, ins in enumerate(instrs):
+        final_env = n >= last_from and ins.cmd == "ENV"
+        if "OLLAMA_HOST" in ins.value and not final_env:
+            yield Finding("L138", ERROR, img.name, f"Dockerfile:{ins.line}",
+                          f"`OLLAMA_HOST` appears in a {ins.cmd} instruction; in a Dockerfile it "
+                          "belongs only in the final stage's ENV (L138)")
+
+    # 2. The pinned normaliser: the one file allowed to set the variable, byte for byte.
+    if normaliser is None or not normaliser.exists():
+        yield Finding("L138", ERROR, img.name, f"ROOT/{_OLLAMA_NORMALISER_REL}",
+                      "missing; an image that runs Ollama ships the pinned loopback normaliser (L138)")
+    elif port is not None and texts.get(normaliser) != _OLLAMA_NORMALISER_CANON.replace("@PORT@", port):
+        yield Finding("L138", ERROR, img.name, rel(normaliser),
+                      "differs from the pinned text held by the linter, with the Dockerfile's port "
+                      f"({port}) as its default; change the two together (L138)")
+
+    # 3. The pinned pair: every line that starts the server is exactly the canonical one,
+    #    and the statement before it is exactly the source line. Nothing can run between
+    #    them, so nothing else in the image can decide the bind.
+    for p, t in texts.items():
+        if p == normaliser:
+            continue
+        code = _code_lines(t)
+        # A start spread over several lines with no backslash (an argument list in Python) is on no single logical line, so look across them as well.
+        for m in _OLLAMA_STARTS_SERVER.finditer("\n".join(l for _, l in code)):
+            if "\n" in m.group(0):
+                yield Finding("L138", ERROR, img.name, rel(p),
+                              f"starts Ollama with a line other than exactly `{_OLLAMA_SERVE_LINE}` "
+                              "at the start of the line: the command is spread over several lines (L138)")
+        for i, (n, line) in enumerate(code):
+            if not _OLLAMA_STARTS_SERVER.search(line):
+                continue
+            if line != _OLLAMA_SERVE_LINE:
+                yield Finding("L138", ERROR, img.name, f"{rel(p)}:{n}",
+                              f"starts Ollama with a line other than exactly `{_OLLAMA_SERVE_LINE}` "
+                              "at the start of the line; no prefix, wrapper or other spelling (L138)")
+            elif i == 0 or code[i - 1][1] != _OLLAMA_SOURCE_LINE:
+                yield Finding("L138", ERROR, img.name, f"{rel(p)}:{n}",
+                              f"the statement before `ollama serve` is not exactly `{_OLLAMA_SOURCE_LINE}`; "
+                              "nothing may run between the normaliser and the server (L138)")
+    if not any(l == _OLLAMA_SERVE_LINE for _, _, l in starts):
+        yield Finding("L138", ERROR, img.name, "Dockerfile",
+                      "ships Ollama but no overlay file starts it with the canonical line; Ollama is "
+                      "started only by the image's own launcher (L138)")
+
+    # 4. A tripwire for accidental edits, not the guarantee: the name appears in no other
+    #    code line of the overlay. Presence only; no value is read.
+    for p, t in texts.items():
+        if p == normaliser:
+            continue
+        for n, line in _code_lines(t):
+            if "OLLAMA_HOST" in line:
+                yield Finding("L138", ERROR, img.name, f"{rel(p)}:{n}",
+                              "names `OLLAMA_HOST`; outside the Dockerfile's ENV only the pinned "
+                              "normaliser may read or set it (use `OLLAMA_PORT` for the port) (L138)")
+
+
 # L092 - a curl that writes a file must use --fail, or an HTTP error body becomes the
 # artifact. Blank quoted strings and bare URLs BEFORE looking for flags: `-f` occurs
 # inside real URLs (conda-forge), and matching it there is a false pass.
@@ -3084,7 +3299,8 @@ IMAGE_CHECKS: list[Callable[[Image], Iterable[Finding]]] = [
     check_ray_version_bounded,
     check_llama_cuda_assert, check_llama_sass_coverage,
     check_vendored_script_is_executed, check_forge_opencv_is_headless,
-    check_ai_toolkit_binds_loopback, check_curl_download_fails_on_http_error,
+    check_ai_toolkit_binds_loopback, check_ollama_binds_loopback,
+    check_curl_download_fails_on_http_error,
     check_engine_python_declared]
 
 

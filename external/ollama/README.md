@@ -32,7 +32,7 @@ Tags follow the format `<version>` (e.g. `0.15.2`). Unlike vLLM/SGLang, there ar
 |----------|---------|-------------|
 | `OLLAMA_MODEL` | (none) | Model to pull at startup (e.g. `llama3.1:8b`) |
 | `OLLAMA_ARGS` | (none) | Extra arguments for `ollama serve` |
-| `OLLAMA_HOST` | `0.0.0.0:21434` | Bind address (set by boot script) |
+| `OLLAMA_HOST` | `127.0.0.1:11434` | Ollama's bind. Always loopback; only the port of a value you set is used. Reached through Caddy |
 | `OLLAMA_MODELS` | `$WORKSPACE/ollama/models` | Model storage path (persistent across restarts) |
 | `APT_PACKAGES` | (none) | Space-separated list of apt packages to install on first boot |
 | `PIP_PACKAGES` | (none) | Space-separated list of Python packages to install on first boot |

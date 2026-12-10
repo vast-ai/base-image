@@ -47,12 +47,10 @@ needed.)
 
 ### Other env vars and companion service
 
-- **`OLLAMA_HOST`** — bind address, default **`127.0.0.1:11434`** (loopback only: the
-  only external path is the token-authed Caddy edge, which fronts external `21434`).
-  **Do not bind `0.0.0.0`** unless you deliberately want a direct, *unauthenticated*
-  Ollama port — the upstream image's `EXPOSE 11434` means a `0.0.0.0` bind is reachable
-  by anyone, bypassing auth (the image rewrites the upstream `0.0.0.0:11434` default to
-  loopback for exactly this reason). **`OLLAMA_ARGS`** — extra flags for `ollama serve`.
+- **`OLLAMA_HOST`** — always **`127.0.0.1:<port>`**, default port `11434`. Only the port
+  is taken from a value you set; the host part is ignored and the bind is loopback. The
+  only external path is the token-authed Caddy edge, which fronts external `21434`.
+  Ollama's API has no authentication, so this image does not offer a direct bind. **`OLLAMA_ARGS`** — extra flags for `ollama serve`.
 - **`OLLAMA_MODELS`** — model store, default `${WORKSPACE}/ollama/models`.
 - **`model-ui`** — a lightweight web frontend (portal label **"Model UI"**) for
   exercising a model from a browser; a convenience proxy in front of the Ollama
