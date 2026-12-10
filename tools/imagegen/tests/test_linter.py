@@ -6523,6 +6523,15 @@ def test_mut_L138_a_source_line_swallowed_by_a_continued_line_fires(tmp_path, na
     assert has(img, repo, "L138", "the statement before `ollama serve`")
 
 
+@pytest.mark.parametrize("before", ["true ||", "false &&", "echo x |"])
+@pytest.mark.parametrize("name,port", _OLLAMA_IMAGES)
+def test_mut_L138_a_source_line_hanging_off_a_trailing_operator_fires(tmp_path, name, port, before):
+    """`true ||` on the line before makes the source line the skipped half of a list."""
+    repo, img = _ollama_copy(tmp_path, name)
+    _edit(_launcher(img), _SRC + _SERVE, before + "\n" + _SRC + _SERVE)
+    assert has(img, repo, "L138", "the statement before `ollama serve`")
+
+
 def test_L138_code_lines_join_as_the_shell_does():
     lines = L._code_lines("a \\\nb\n# c \\\nd\n\ne \\\\\nf\n")
     assert lines == [(1, "a b"), (4, "d"), (6, "e \\\\"), (7, "f")]

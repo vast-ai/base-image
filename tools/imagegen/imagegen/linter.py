@@ -3078,7 +3078,8 @@ def _code_lines(text: str) -> list[tuple[int, str]]:
 
     Physical lines are not enough. `ollama \\` followed by `serve` is one command, and a line
     ending in a backslash swallows the line after it, so a source line that follows one is
-    an argument to something else and never runs."""
+    an argument to something else and never runs. A line ending in `&&`, `||` or `|` also
+    continues: after `true ||` the source line is skipped."""
     out: list[tuple[int, str]] = []
     start, buf = 0, None
     for n, line in enumerate(text.splitlines(), 1):
@@ -3089,6 +3090,9 @@ def _code_lines(text: str) -> list[tuple[int, str]]:
         buf += line
         if len(buf) - len(buf.rstrip("\\")) & 1:      # an odd run of backslashes continues the line
             buf = buf[:-1]
+            continue
+        if buf.rstrip().endswith(("&&", "||", "|")):   # so does a trailing operator: `true ||`
+            buf += "\n"                               # then the source line never runs it
             continue
         out.append((start, buf))
         buf = None
