@@ -6351,6 +6351,10 @@ def test_L137_storing_the_password_opens_no_listener(tmp_path):
     "x11vnc -display :20 # -localhost\n",                          # the flag is a comment
     "x11vnc -storepasswd pw /tmp/p && x11vnc -display :20\n",      # a neighbour's exemption
     "runuser -u user -- /usr/bin/x11vnc -forever\n",
+    "if true; then /usr/bin/x11vnc -display :20; fi\n",           # behind a shell keyword
+    "while x11vnc -display :20; do sleep 1; done\n",
+    "{ x11vnc -display :20; }\n",
+    "! x11vnc -display :20\n",
     'run_bg_user "x11vnc" /usr/bin/x11vnc \\\n    -display :20 -rfbport 5900\n',
 ])
 def test_L137_a_launch_is_judged_on_its_own_arguments(tmp_path, body):

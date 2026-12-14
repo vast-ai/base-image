@@ -5127,11 +5127,11 @@ _SHELL_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 
 def _x11vnc_args(words: list[str]) -> list[str] | None:
     """The arguments of an x11vnc invocation, or None when the command runs something
-    else. Looks through what the launchers put in front of it: assignments, `exec`,
-    `env`, `nohup`, `timeout N`, `run_bg_user <label>`, and `runuser`/`sudo` up to `--`."""
+    else. Looks through what can stand in front of it: assignments, shell keywords
+    (`if`, `then`, `while`, `!`, `{` ...), `exec`, `env`, `nohup`, `timeout N`, `run_bg_user <label>`, and `runuser`/`sudo` up to `--`."""
     w = list(words)
     while w:
-        if _SHELL_ASSIGNMENT.match(w[0]) or w[0] in ("exec", "env", "nohup"):
+        if _SHELL_ASSIGNMENT.match(w[0]) or w[0] in _SHELL_PREFIX or w[0] == "nohup":
             w = w[1:]
         elif w[0] in ("timeout", "run_bg_user") and len(w) > 2:
             w = w[2:]
