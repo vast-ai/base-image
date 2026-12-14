@@ -21,4 +21,7 @@ done
 
 /usr/bin/x11vnc --storepasswd ${VNC_PASSWORD:-$OPEN_BUTTON_TOKEN} ${XDG_RUNTIME_DIR}/.vncpasswd
 
-/usr/bin/x11vnc -display ${DISPLAY} -forever -shared -rfbport 5900 -rfbauth ${XDG_RUNTIME_DIR}/.vncpasswd
+# Loopback only, like the other services in the image. Guacamole reaches it in the
+# container, the browser reaches Guacamole through Caddy, and a native VNC client comes
+# in over an SSH tunnel (L137).
+/usr/bin/x11vnc -localhost -display ${DISPLAY} -forever -shared -rfbport 5900 -rfbauth ${XDG_RUNTIME_DIR}/.vncpasswd

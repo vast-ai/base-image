@@ -6322,3 +6322,25 @@ def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
 
 def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
+
+
+# ---- L137: x11vnc is bound to loopback ----
+
+_X11VNC_SITES = ("derivatives/linux-desktop/ROOT/opt/supervisor-scripts/x11vnc.sh",
+                 "derivatives/pytorch/derivatives/aio-studio/ROOT_BASE/opt/supervisor-scripts/desktop.sh")
+
+
+@pytest.mark.parametrize("rel", _X11VNC_SITES)
+def test_L137_mut_x11vnc_back_on_every_interface_fires(tmp_path, rel):
+    """Both desktop images launch x11vnc with -localhost; taking the flag away from the
+    real script must fire."""
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L137")
+    mut = text.replace("x11vnc -localhost", "x11vnc")
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L137")
+
+
+def test_L137_storing_the_password_opens_no_listener(tmp_path):
+    body = "/usr/bin/x11vnc --storepasswd \"$PW\" \"$XDG_RUNTIME_DIR/.vncpasswd\"\n"
+    assert not _codes(_src(tmp_path, "ROOT/opt/supervisor-scripts/x.sh", body), "L137")
