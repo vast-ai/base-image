@@ -6,7 +6,9 @@ source "$(dirname "$0")/../lib.sh"
 VNC_WAIT=600
 
 wait_for_supervisor 60 || test_fail "supervisord did not become reachable"
-# The desktop is autostart=false; with it stopped there is no VNC server to hold to anything.
+# The desktop is autostart=false; with it stopped there is no VNC server to hold to
+# anything. The base QA cell starts it and lists this test as required, so a skip there
+# fails the cell.
 for _ in $(seq 1 120); do
     [[ $(_service_status desktop) == RUNNING ]] && break
     sleep 1
