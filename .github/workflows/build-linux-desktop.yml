@@ -187,6 +187,7 @@ jobs:
       tag: cuda-12.9-ubuntu24.04-${{ needs.preflight.outputs.tag-suffix }}-amd64
       template_dir: derivatives/linux-desktop/templates/linux-desktop-qa
       label: base-image-qa-linux-desktop
+      evidence_name: qa-evidence-linux-desktop
       require_tests: "base/60-gpu-cuda base/61-cuda-compute base/62-gpu-libraries linux-desktop.d/20-vnc-loopback"
       retries: 2
     secrets:
