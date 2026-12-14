@@ -37,4 +37,7 @@ extra_filters:
     gte: 500                      # Mbps
   gpu_display_active:
     eq: false
+  # Paired with recommended_disk_space: the request alone filters nothing in the search.
+  disk_space:
+    gte: 32
 recommended_disk_space: 32.0
