@@ -6322,3 +6322,50 @@ def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
 
 def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
+
+
+# ---- L137: x11vnc is bound to loopback ----
+
+_X11VNC_SITES = ("derivatives/linux-desktop/ROOT/opt/supervisor-scripts/x11vnc.sh",
+                 "derivatives/pytorch/derivatives/aio-studio/ROOT_BASE/opt/supervisor-scripts/desktop.sh")
+
+
+@pytest.mark.parametrize("rel", _X11VNC_SITES)
+def test_L137_mut_x11vnc_back_on_every_interface_fires(tmp_path, rel):
+    """Both desktop images launch x11vnc with -localhost; taking the flag away from the
+    real script must fire."""
+    text = _real_src(rel)
+    assert not _codes(_src(tmp_path / "clean", rel, text), "L137")
+    mut = text.replace("x11vnc -localhost", "x11vnc")
+    assert mut != text
+    assert _codes(_src(tmp_path / "mut", rel, mut), "L137")
+
+
+def test_L137_storing_the_password_opens_no_listener(tmp_path):
+    body = "/usr/bin/x11vnc --storepasswd \"$PW\" \"$XDG_RUNTIME_DIR/.vncpasswd\"\n"
+    assert not _codes(_src(tmp_path, "ROOT/opt/supervisor-scripts/x.sh", body), "L137")
+
+
+@pytest.mark.parametrize("body", [
+    "DISPLAY=:20 x11vnc\n",                                        # no flags at all
+    "x11vnc -display :20 # -localhost\n",                          # the flag is a comment
+    "x11vnc -storepasswd pw /tmp/p && x11vnc -display :20\n",      # a neighbour's exemption
+    "runuser -u user -- /usr/bin/x11vnc -forever\n",
+    "if true; then /usr/bin/x11vnc -display :20; fi\n",           # behind a shell keyword
+    "while x11vnc -display :20; do sleep 1; done\n",
+    "{ x11vnc -display :20; }\n",
+    "! x11vnc -display :20\n",
+    'run_bg_user "x11vnc" /usr/bin/x11vnc \\\n    -display :20 -rfbport 5900\n',
+])
+def test_L137_a_launch_is_judged_on_its_own_arguments(tmp_path, body):
+    assert _codes(_src(tmp_path, "ROOT/opt/supervisor-scripts/x.sh", body), "L137")
+
+
+@pytest.mark.parametrize("body", [
+    "x11vnc -storepasswd pw /tmp/p && x11vnc -localhost -display :20\n",
+    "pkill x11vnc; supervisorctl restart x11vnc\n",                # names it, runs something else
+    "apt-get install -y x11vnc\n",
+    "x11vnc -remote ping\n",                                       # talks to a running server
+])
+def test_L137_commands_that_open_no_public_listener_are_clean(tmp_path, body):
+    assert not _codes(_src(tmp_path, "ROOT/opt/supervisor-scripts/x.sh", body), "L137")

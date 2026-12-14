@@ -171,6 +171,30 @@ jobs:
           dockerhub-username: ${{ secrets.DOCKERHUB_USERNAME }}
           dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
 
+  # Live-GPU QA on the staged image (ADR 0005). One cell, on the CUDA 12.9 amd64 build:
+  # the desktop stack is the same on every base, and this is the line the launch template
+  # ships. It boots the QA template, runs the in-image suite and uploads the evidence.
+  #
+  # The staging tag is reassembled here because `build` writes it to $GITHUB_ENV, which
+  # does not cross a job boundary. Promotion is a separate manual workflow, so this cell
+  # informs that decision and does not block the staging index below.
+  qa:
+    needs: [preflight, build]
+    if: needs.preflight.outputs.should-run == 'true'
+    uses: ./.github/workflows/qa-gate.yml
+    with:
+      repo: ${{ inputs.DOCKERHUB_REPO || 'linux-desktop' }}
+      tag: cuda-12.9-ubuntu24.04-${{ needs.preflight.outputs.tag-suffix }}-amd64
+      template_dir: derivatives/linux-desktop/templates/linux-desktop-qa
+      label: base-image-qa-linux-desktop
+      evidence_name: qa-evidence-linux-desktop
+      require_tests: "base/60-gpu-cuda base/61-cuda-compute base/62-gpu-libraries linux-desktop.d/20-vnc-loopback"
+      retries: 2
+    secrets:
+      VAST_API_KEY: ${{ secrets.VAST_API_KEY }}
+      DOCKERHUB_NAMESPACE_STAGING: ${{ secrets.DOCKERHUB_NAMESPACE_STAGING }}
+      SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
+
   merge-manifests:
     needs: [preflight, build]
     if: needs.preflight.outputs.should-run == 'true'

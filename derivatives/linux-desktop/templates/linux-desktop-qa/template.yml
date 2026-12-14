@@ -1,0 +1,43 @@
+name: "Linux Desktop QA — desktop stack suite"
+image: vastai/linux-desktop
+tag: latest                       # qa overrides with the staging tag
+private: true
+readme_visible: false
+onstart: entrypoint.sh
+runtype: jupyter                  # production launch mode
+jup_direct: true
+ssh_direct: true
+use_ssh: true
+use_jupyter_lab: false
+ports:
+  - "1111:1111"                   # Instance Portal
+  - "6100:6100"                   # Selkies desktop
+  - "6200:6200"                   # Guacamole
+  - "5900:5900"                   # mapped as the launch template maps it; x11vnc is on loopback (L137)
+  - "8384:8384"                   # Syncthing GUI (behind Caddy)
+  - "72299:72299"                 # Syncthing sync protocol
+env:
+  OPEN_BUTTON_PORT: "1111"
+  OPEN_BUTTON_TOKEN: "1"
+  JUPYTER_DIR: "/"
+  DATA_DIRECTORY: "/workspace/"
+  PORTAL_CONFIG: "localhost:1111:11111:/:Instance Portal|localhost:6100:16100:/:Selkies Low Latency Desktop|localhost:6200:16200:/guacamole:Apache Guacamole Desktop (VNC)|localhost:8080:8080:/:Jupyter|localhost:8080:8080:/terminals/1:Jupyter Terminal|localhost:8384:18384:/:Syncthing"
+  SELKIES_ENCODER: "x264enc"
+  # A skip is not a pass for these: the GPU checks skip themselves without a driver, and
+  # the VNC bind is what the desktop suite is here to hold.
+  INSTANCE_TEST_REQUIRE_PASS: "base/60-gpu-cuda base/61-cuda-compute base/62-gpu-libraries linux-desktop.d/20-vnc-loopback"
+extra_filters:
+  compute_cap:
+    gte: 750
+  cuda_max_good:
+    gte: 12.9
+  reliability2:
+    gte: 0.95
+  inet_down:
+    gte: 500                      # Mbps
+  gpu_display_active:
+    eq: false
+  # Paired with recommended_disk_space: the request alone filters nothing in the search.
+  disk_space:
+    gte: 32
+recommended_disk_space: 32.0
