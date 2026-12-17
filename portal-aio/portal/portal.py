@@ -14,6 +14,7 @@ import aiofiles
 import os
 import io
 import re
+import hmac
 import html as html_module
 import zipfile
 from datetime import datetime
@@ -34,7 +35,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # Make sibling modules in this directory importable regardless of how portal.py
 # is launched (fastapi run, uvicorn module, pytest).
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from access_check import AccessCheck, caddy_config_is_older
 from control_access import require_local_caller
+import redact
 from capabilities import assemble_live
 from capabilities.models import (
     OpenAIEndpoint,
@@ -127,6 +130,7 @@ async def lifespan(app):
     app.state.monitor_task = asyncio.create_task(
         monitor_log_directory("/var/log/portal")
     )
+    app.state.caddy_check = asyncio.create_task(restart_caddy_if_older())
     yield
     # Shutdown
     if hasattr(app.state, 'monitor_task'):
@@ -149,6 +153,9 @@ app = FastAPI(
         "callers inside the container need no token."
     ),
 )
+
+# ADR 0078: which callers the portal accepts.
+app.add_middleware(AccessCheck, allow_caddy=True)
 
 app.mount("/static", StaticFiles(directory="static"), name="static")
 templates = Jinja2Templates(directory="templates")
@@ -173,24 +180,59 @@ def load_config() -> dict:
         config_applications = data.get('applications', {})
         return hydrate_applications(config_applications)
 
+def _proxied_external_ports(applications: dict) -> set:
+    return {
+        app["external_port"]
+        for app in applications.values()
+        if app["external_port"] != app["internal_port"]
+    }
+
+def _is_launch_jupyter(app: dict, proxied_external_ports: set) -> bool:
+    # A straight-through :8080 entry is the platform's own Jupyter (launch mode,
+    # direct TLS) only when nothing else proxies :8080; in supervisor mode Caddy
+    # owns the :8080 listener and the scheme follows ENABLE_HTTPS.
+    return (app["external_port"] == app["internal_port"] == 8080
+            and 8080 not in proxied_external_ports)
+
+def _caddy_signs_in(app: dict, proxied_external_ports: set) -> bool:
+    """Whether Caddy asks for sign-in on this app's port: the same conditions the
+    config writer uses. Only there does a tunnel link need the cookie key; elsewhere
+    nothing would remove it from the URL before the app sees it."""
+    if os.environ.get("ENABLE_AUTH", "true").lower() == "false":
+        return False
+    excluded = set()
+    for port in os.environ.get("AUTH_EXCLUDE", "").split(","):
+        try:
+            excluded.add(int(port.strip()))
+        except ValueError:
+            pass
+    return (app["external_port"] in proxied_external_ports
+            and bool(os.environ.get(f'VAST_TCP_PORT_{app["external_port"]}'))
+            and app["external_port"] not in excluded)
+
+COOKIE_KEY_PATH = "/etc/vast-portal/cookie-key"
+
+def _cookie_key() -> Optional[str]:
+    """The sign-in cookie's key, as caddy_config_manager stored it (ADR 0077)."""
+    try:
+        with open(COOKIE_KEY_PATH) as f:
+            label, key = (f.read().split("\n") + ["", ""])[:2]
+    except OSError:
+        return None
+    if label == (os.environ.get("VAST_CONTAINERLABEL") or "") and re.fullmatch(r"[0-9a-f]{64}", key):
+        return key
+    return None
+
 def hydrate_applications(applications: dict) -> dict:
     # External ports that Caddy actually proxies (internal port differs from
     # external). For these Caddy owns the listener and its scheme follows
     # ENABLE_HTTPS. Must stay in sync with the tunnel manager's hydration so
     # target_url values match for tunnel lookups.
-    proxied_external_ports = {
-        app["external_port"]
-        for app in applications.values()
-        if app["external_port"] != app["internal_port"]
-    }
+    proxied_external_ports = _proxied_external_ports(applications)
     for app_name, app in applications.items():
         hostname = app["hostname"]
         external_port = app["external_port"]
-        internal_port = app["internal_port"]
-        # A straight-through :8080 entry is direct TLS (launch-mode Jupyter)
-        # only when nothing else proxies :8080; in supervisor mode Caddy owns
-        # the :8080 listener and the scheme follows ENABLE_HTTPS.
-        if external_port == internal_port and internal_port == 8080 and 8080 not in proxied_external_ports:
+        if _is_launch_jupyter(app, proxied_external_ports):
             scheme = "https"
         else:
             scheme = get_scheme()
@@ -650,13 +692,29 @@ async def health_check() -> JSONResponse:
 
 @app.get("/get-applications")
 async def get_applications(request: Request) -> JSONResponse:
-    applications = load_config()
-    auth_token = request.cookies.get(f"" + os.environ.get('VAST_CONTAINERLABEL') + "_auth_token")
-    for app_name, app in applications.items():
-        separator = '&' if '?' in app["open_path"] else '?'
-        app["open_path"] += f"{separator}token={auth_token}"
+    """The applications, with plain links (ADR 0077).
 
-    return JSONResponse(applications)
+    No link carries a credential: on the instance's address the browser's cookie
+    signs it in. A tunnel is a site of its own that the cookie does not reach, so the
+    page adds the cookie key to tunnel links when they are opened; the key is handed
+    over only to a browser that already presents it, never the instance token.
+
+    The platform's own Jupyter (launch mode) is left out: it is signed in with the
+    platform's Jupyter token, and the console has its own button for it.
+    """
+    applications = load_config()
+    proxied = _proxied_external_ports(applications)
+    label = os.environ.get("VAST_CONTAINERLABEL") or ""
+    presented = request.cookies.get(f"{label}_auth_token") or ""
+    key = _cookie_key()
+    tunnel_token = key if key and hmac.compare_digest(presented.encode(), key.encode()) else None
+    listed = {}
+    for app_name, app in applications.items():
+        if _is_launch_jupyter(app, proxied):
+            continue
+        app["tunnel_token"] = tunnel_token if _caddy_signs_in(app, proxied) else None
+        listed[app_name] = app
+    return JSONResponse(listed, headers={"Cache-Control": "no-store"})
 
 async def _tunnel_proxy(method: str, path: str):
     """Proxy a request to the tunnel manager service."""
@@ -869,6 +927,20 @@ async def supervisor_stop_process(name: str):
         logger.error(f"Failed to stop process {name}: {e}")
         raise HTTPException(status_code=500, detail="Failed to communicate with supervisor")
 
+async def restart_caddy_if_older():
+    """ADR 0078: once per portal start. After the portal is updated in place, Caddy
+    can still be running a configuration from the older portal, which sends no key;
+    restarting Caddy writes a new one."""
+    try:
+        info = await asyncio.to_thread(_get_supervisor_proxy().supervisor.getProcessInfo, "caddy")
+    except Exception:
+        return  # no supervisor, or no caddy under it
+    if info.get("statename") == "RUNNING" and caddy_config_is_older(info.get("start", 0)):
+        logger.info("Caddy's configuration was written by an older portal: restarting Caddy")
+        subprocess.Popen(["supervisorctl", "restart", "caddy"], start_new_session=True,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
 @app.post("/supervisor/process/{name}/restart")
 async def supervisor_restart_process(name: str):
     try:
@@ -942,6 +1014,34 @@ class _FileTermState:
 
 _file_term_state: dict[str, _FileTermState] = {}
 _file_block_sizes: dict[str, int] = {}
+# Credentials are removed from everything the stream and the download serve (ADR 0074).
+_log_credentials = redact.Credentials()
+_file_redactors: dict[str, redact.StreamRedactor] = {}
+
+
+# Served in place of log text the redactor failed on: never the text itself.
+_WITHHELD = "[portal: log output withheld, it could not be checked for credentials]\n"
+
+
+def _shown(text: str, complete: bool) -> str:
+    """A line as the stream will show it, checked whole: the terminal handling below
+    can join, on one line, pieces that were checked apart (cursor up), and the HTML
+    renderer drops control characters, so they are dropped before the check."""
+    try:
+        return redact.redact_display(_CONTROL_CHAR_RE.sub('', text), _log_credentials, complete)
+    except Exception:
+        return _WITHHELD.rstrip("\n")
+
+
+def _redacted(filename: str, text: str) -> str:
+    r = _file_redactors.get(filename)
+    if r is None:
+        r = _file_redactors[filename] = redact.StreamRedactor(_log_credentials)
+    try:
+        return r.feed(text)
+    except Exception:
+        _file_redactors.pop(filename, None)
+        return _WITHHELD
 
 # Dedicated task for each client to handle heartbeats and messages
 async def client_handler(websocket: WebSocket, client_id: int) -> None:
@@ -1090,7 +1190,7 @@ async def tail_log_file(filepath: str) -> None:
                 lines = lines[-MAX_LINES:]
                 text = '\n'.join(lines)
 
-            await _process_chunk(text, filename)
+            await _process_chunk(_redacted(filename, text), filename)
 
             file_positions[filename] = current_size
             file_mtimes[filename] = current_mtime
@@ -1102,11 +1202,13 @@ async def tail_log_file(filepath: str) -> None:
                 logger.info(f"File {filename} was replaced (new inode)")
                 last_position = 0
                 _file_term_state.pop(filename, None)
+                _file_redactors.pop(filename, None)
                 _file_block_sizes.pop(filename, None)
             elif current_size < last_position:
                 logger.info(f"File {filename} was truncated")
                 last_position = 0
                 _file_term_state.pop(filename, None)
+                _file_redactors.pop(filename, None)
                 _file_block_sizes.pop(filename, None)
             else:
                 logger.debug(f"File {filename} changed: size={current_size}, last_pos={last_position}")
@@ -1117,7 +1219,7 @@ async def tail_log_file(filepath: str) -> None:
                 raw = await file.read()
 
             text = raw.decode('utf-8', errors='replace')
-            await _process_chunk(text, filename)
+            await _process_chunk(_redacted(filename, text), filename)
 
             file_positions[filename] = current_size
             file_mtimes[filename] = current_mtime
@@ -1245,11 +1347,11 @@ async def _process_chunk(text: str, filename: str) -> None:
     if state.in_block:
         if had_cursor_up:
             # Still actively using cursor-up: emit all lines as a block
-            await _emit_block(filename, state.lines)
+            await _emit_block(filename, state.lines, state.cursor_row)
         else:
             # No cursor-up this chunk — progress bars finished, transition
             # back to line mode.  Flush remaining block lines as appends.
-            await _emit_block(filename, state.lines)
+            await _emit_block(filename, state.lines, state.cursor_row)
             state.in_block = False
             state.emitted_up_to = state.cursor_row
             state.line_active = False
@@ -1282,7 +1384,7 @@ async def _process_chunk(text: str, filename: str) -> None:
         current = state.lines[state.cursor_row] if state.cursor_row < len(state.lines) else ""
         if current:
             msg_type = "overwrite" if state.line_active else "append"
-            await _emit_line(filename, current, msg_type)
+            await _emit_line(filename, current, msg_type, complete=False)
             state.line_active = True
 
         # Trim old completed lines to prevent unbounded growth
@@ -1293,7 +1395,7 @@ async def _process_chunk(text: str, filename: str) -> None:
             state.emitted_up_to = 0
 
 
-async def _emit_line(filename: str, text: str, msg_type: str) -> None:
+async def _emit_line(filename: str, text: str, msg_type: str, complete: bool = True) -> None:
     """Store a line in buffers and broadcast to clients.
 
     "overwrite" messages update the per-file buffer and are broadcast live
@@ -1302,6 +1404,9 @@ async def _emit_line(filename: str, text: str, msg_type: str) -> None:
     up when multiple log files are active and interleaving writes.
     When the line completes it is emitted as "append" and stored normally.
     """
+    # A line still being written (the preview) holds back what could be the start of
+    # a value; a finished line, appended or overwriting its preview, is checked whole.
+    text = _shown(text, complete)
     if msg_type == "overwrite":
         # Replace last entry in file-specific buffer
         buf = file_specific_buffers.get(filename)
@@ -1318,8 +1423,10 @@ async def _emit_line(filename: str, text: str, msg_type: str) -> None:
     await broadcast_message(text, msg_type, filename)
 
 
-async def _emit_block(filename: str, lines: list[str]) -> None:
-    """Store and broadcast a multi-line progress block."""
+async def _emit_block(filename: str, lines: list[str], cursor_row: int) -> None:
+    """Store and broadcast a multi-line progress block. The cursor's row is the one
+    still being written."""
+    lines = [_shown(line, i != cursor_row) for i, line in enumerate(lines)]
     html_lines = [ansi_to_html(line) for line in lines]
     if not any(lines):
         return
@@ -1436,6 +1543,7 @@ async def monitor_log_directory(directory: str) -> None:
                     file_inodes.pop(filename, None)
                     file_specific_buffers.pop(filename, None)
                     _file_term_state.pop(filename, None)
+                    _file_redactors.pop(filename, None)
                     _file_block_sizes.pop(filename, None)
 
             # Periodically check log file sizes and rotate if needed
@@ -1485,6 +1593,21 @@ async def websocket_logs(websocket: WebSocket) -> None:
 async def logs_websocket(websocket: WebSocket) -> None:
     await websocket_logs(websocket)
 
+def _zip_redacted(zipf: zipfile.ZipFile, file_path: str, arcname: str) -> None:
+    """Add a file to the zip with every credential removed (ADR 0074), streaming so a
+    large log is never held in memory whole."""
+    r = redact.StreamRedactor(_log_credentials, binary=True)
+    with open(file_path, "rb") as src, zipf.open(arcname, "w", force_zip64=True) as dst:
+        while True:
+            chunk = src.read(1 << 20)
+            try:
+                dst.write(r.feed(chunk) if chunk else r.flush())
+            except Exception:
+                dst.write(_WITHHELD.encode())
+                r = redact.StreamRedactor(_log_credentials, binary=True)
+            if not chunk:
+                break
+
 @app.get("/download-logs")
 async def download_logs(filename: str = None) -> StreamingResponse:
     """
@@ -1521,7 +1644,7 @@ async def download_logs(filename: str = None) -> StreamingResponse:
                     # Calculate the relative path for the file inside the zip
                     relative_path = os.path.relpath(file_path, os.path.dirname(log_dir))
                     try:
-                        zipf.write(file_path, relative_path)
+                        _zip_redacted(zipf, file_path, relative_path)
                     except (PermissionError, zipfile.LargeZipFile, OSError) as e:
                         # Skip files that can't be accessed or are too large
                         continue

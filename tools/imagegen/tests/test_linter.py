@@ -765,7 +765,7 @@ _GATED_FLOOR = frozenset({
     "L005", "L053", "L059", "L060", "L061", "L062", "L063", "L064", "L065", "L066",
     "L067", "L069", "L070", "L071", "L079", "L082", "L086", "L089", "L090", "L091",
     "L092", "L093", "L095", "L096", "L097", "L098", "L099", "L100", "L101", "L109",
-    "L110", "L111", "L113", "L114", "L120", "L130", "L131", "L132",
+    "L110", "L111", "L113", "L114", "L120", "L130", "L131", "L132", "L137",
 })
 
 
@@ -6322,3 +6322,69 @@ def test_L136_a_comment_naming_the_endpoint_is_clean(tmp_path):
 
 def test_L136_docs_are_out_of_scope(tmp_path):
     assert not _codes(_src(tmp_path, "docs/x.md", "GET /api/v0/instances/ returns 410\n"), "L136")
+
+
+# --- L137: nothing in the base ROOT/ or portal-aio prints a credential ---------- #
+
+_L137_FILES = ("portal-aio/portal/redact.py",
+               "portal-aio/caddy_manager/caddy_config_manager.py",
+               "ROOT/opt/instance-tools/tests/base/26-caddy-auth.sh")
+
+
+def _l137(tmp_path, path, mutate):
+    repo = find_repo_root(Path(__file__).resolve().parent)
+    for rel in _L137_FILES:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        text = (repo / rel).read_text()
+        if rel == path:
+            new = mutate(text)
+            assert new != text, "mutation did not apply"
+            text = new
+        (tmp_path / rel).write_text(text)
+    return [f.path.split(":")[0] for f in L.check_no_credential_printed(tmp_path)]
+
+
+def test_L137_real_tree_is_clean():
+    assert list(L.check_no_credential_printed(find_repo_root(Path(__file__).resolve().parent))) == []
+
+
+def test_mut_L137_test_26_printing_a_token_prefix_fires(tmp_path):
+    """A prefix of a credential is flagged too."""
+    rel = "ROOT/opt/instance-tools/tests/base/26-caddy-auth.sh"
+    assert _l137(tmp_path, rel, lambda t: t.replace(
+        'echo "  OPEN_BUTTON_TOKEN is set (${#OPEN_BUTTON_TOKEN} characters)"',
+        'echo "  OPEN_BUTTON_TOKEN=${OPEN_BUTTON_TOKEN:0:8}..."')) == [rel]
+
+
+def test_mut_L137_the_banner_printing_the_password_fires(tmp_path):
+    rel = "portal-aio/caddy_manager/caddy_config_manager.py"
+    assert _l137(tmp_path, rel, lambda t: t.replace(
+        "        for line in banner_lines(username, generated is not None):\n            print(line)\n",
+        "        print(f\"* Your web credentials are: {username} / {password}\")\n")) == [rel]
+
+
+def test_mut_L137_printing_a_credential_from_the_environment_fires(tmp_path):
+    rel = "portal-aio/caddy_manager/caddy_config_manager.py"
+    assert _l137(tmp_path, rel, lambda t: t.replace(
+        "        for line in banner_lines(username, generated is not None):\n            print(line)\n",
+        "        print(os.environ.get('HF_TOKEN'))\n")) == [rel]
+
+
+def test_L137_a_credential_name_as_a_label_is_not_flagged(tmp_path):
+    """Naming a credential tells the reader where it is; only its value is a leak."""
+    rel = "portal-aio/caddy_manager/caddy_config_manager.py"
+    assert _l137(tmp_path, rel, lambda t: t.replace(
+        "        for line in banner_lines(username, generated is not None):\n            print(line)\n",
+        "        print('Send it as', 'OPEN_BUTTON_TOKEN', 'Bearer $OPEN_BUTTON_TOKEN')\n")) == []
+    rel = "ROOT/opt/instance-tools/tests/base/26-caddy-auth.sh"
+    assert _l137(tmp_path, rel, lambda t: t.replace(
+        'echo "  OPEN_BUTTON_TOKEN is set (${#OPEN_BUTTON_TOKEN} characters)"',
+        'echo \'  send Authorization: Bearer $OPEN_BUTTON_TOKEN\' "or \\$WEB_PASSWORD"')) == []
+
+
+def test_mut_L137_an_environ_subscript_and_getenv_fire(tmp_path):
+    rel = "portal-aio/caddy_manager/caddy_config_manager.py"
+    for call in ("os.environ['WEB_PASSWORD']", "os.getenv('OPEN_BUTTON_TOKEN')"):
+        assert _l137(tmp_path, rel, lambda t, call=call: t.replace(
+            "        for line in banner_lines(username, generated is not None):\n            print(line)\n",
+            f"        print('x', {call})\n")) == [rel], call

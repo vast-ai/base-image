@@ -32,7 +32,11 @@ instance_portal() {
     fi
 
     cd /opt/portal-aio/caddy_manager || exit 1
-    /opt/portal-aio/venv/bin/python caddy_config_manager.py 2>&1 | tee -a /var/log/portal/caddy.log
+    # The console, past tee, for a generated password: it must be in no log file (ADR 0074).
+    local console_fd
+    exec {console_fd}>&1
+    VAST_CONSOLE_FD=$console_fd /opt/portal-aio/venv/bin/python caddy_config_manager.py 2>&1 | tee -a /var/log/portal/caddy.log
+    exec {console_fd}>&-
     /opt/portal-aio/caddy_manager/caddy run --config /etc/Caddyfile 2>&1 | tee -a /var/log/portal/caddy.log &
     PIDS+=($!)
 
@@ -75,9 +79,12 @@ install_syncthing() {
 
 
 run_syncthing() {
+    # A key of Syncthing's own, never the instance token.
+    local api_key
+    api_key=$(openssl rand -hex 32)
     /opt/syncthing/syncthing generate
     sed -i '/^\s*<listenAddress>/d' "/root/.local/state/syncthing/config.xml"
-    /opt/syncthing/syncthing --gui-address="127.0.0.1:18384" --gui-apikey="${OPEN_BUTTON_TOKEN}" --no-upgrade 2>&1 | tee -a /var/log/portal/syncthing.log &
+    /opt/syncthing/syncthing --gui-address="127.0.0.1:18384" --gui-apikey="${api_key}" --no-upgrade 2>&1 | tee -a /var/log/portal/syncthing.log &
     PIDS+=($!)
 
     until curl --output /dev/null --silent --head --fail "http://127.0.0.1:18384"; do
@@ -86,9 +93,9 @@ run_syncthing() {
     done
 
     # Execute configuration commands with retries
-    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${OPEN_BUTTON_TOKEN}" config gui insecure-admin-access set true 2>&1 | tee -a /var/log/portal/syncthing.log 
-    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${OPEN_BUTTON_TOKEN}" config gui insecure-skip-host-check set true 2>&1 | tee -a /var/log/portal/syncthing.log 
-    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${OPEN_BUTTON_TOKEN}" config options raw-listen-addresses add "tcp://0.0.0.0:${VAST_TCP_PORT_72299}" 2>&1 | tee -a /var/log/portal/syncthing.log 
+    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${api_key}" config gui insecure-admin-access set true 2>&1 | tee -a /var/log/portal/syncthing.log 
+    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${api_key}" config gui insecure-skip-host-check set true 2>&1 | tee -a /var/log/portal/syncthing.log 
+    run_with_retry /opt/syncthing/syncthing cli --gui-address="127.0.0.1:18384" --gui-apikey="${api_key}" config options raw-listen-addresses add "tcp://0.0.0.0:${VAST_TCP_PORT_72299}" 2>&1 | tee -a /var/log/portal/syncthing.log 
 }
 
 run_with_retry() {

@@ -7,6 +7,11 @@
     (human-readable plain text at /var/log/<name>.log)
   - Stdout: same as clean log (for Vast native log viewer)
 
+Every output has credentials removed first (ADR 0074), by the portal's shared rule in
+/opt/portal-aio/portal/redact.py. That file arrives with every portal update, so the
+rule is the same one the portal applies to what it serves. Without it, output passes
+through unchanged.
+
 The clean log path is derived by removing '/portal' from the directory.
 E.g. /var/log/portal/vllm.log -> /var/log/vllm.log
 
@@ -17,6 +22,7 @@ import codecs
 import os
 import re
 import sys
+import time
 
 # All CSI sequences + bare ESC (for stdout/clean log — strip everything)
 _ALL_CSI_RE = re.compile(r"\x1b\[\??[0-9;]*[A-Za-z]|\x1b[^\[[]")
@@ -96,6 +102,59 @@ class CleanStream:
         return self._lines("", last=True)
 
 
+REDACT_MODULE = "/opt/portal-aio/portal/redact.py"
+
+
+class _PassThrough:
+    def feed(self, text: str, final: bool = False) -> str:
+        return text
+
+    def flush(self) -> str:
+        return ""
+
+
+class _Withholding:
+    """Stands in for a redactor that is installed but cannot be loaded: nothing it
+    could not check is written. Says so once, then writes nothing until a reload
+    (every RELOAD_SECONDS) succeeds."""
+    RELOAD_SECONDS = 60
+
+    def __init__(self):
+        self.told = False
+        self.since = time.monotonic()
+
+    def feed(self, text: str, final: bool = False) -> str:
+        if self.told:
+            return ""
+        self.told = True
+        return _WITHHELD
+
+    def flush(self) -> str:
+        return ""
+
+
+def _load_redactor(path: str = ""):
+    """The portal's stream redactor. A logging pipe must never fail because of it:
+    when the portal has no redactor (an older portal), text passes through as it did
+    before redaction; when the redactor is there but cannot be loaded, text is
+    withheld rather than written unchecked."""
+    path = path or REDACT_MODULE
+    if not os.path.exists(path):
+        return _PassThrough()
+    try:
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("vast_redact", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.StreamRedactor(module.Credentials())
+    except Exception:
+        return _Withholding()
+
+
+# Written in place of a read the redactor failed on.
+_WITHHELD = "[log-tee: output withheld, it could not be checked for credentials]\n"
+
+
 def _derive_clean_path(portal_path: str) -> str | None:
     """Derive a clean log path from the portal log path.
 
@@ -172,6 +231,7 @@ def main() -> None:
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
 
     clean = CleanStream()
+    redactor = _load_redactor()
 
     # Track bytes written for periodic rotation checks
     bytes_since_check = 0
@@ -185,6 +245,15 @@ def main() -> None:
             break
 
         text = decoder.decode(data)
+        if isinstance(redactor, _Withholding) and \
+                time.monotonic() - redactor.since >= _Withholding.RELOAD_SECONDS:
+            redactor = _load_redactor()
+        try:
+            text = redactor.feed(text)
+        except Exception:
+            # Never stop the log, and never write what could not be redacted.
+            text = _WITHHELD
+            redactor = _load_redactor()
 
         # Portal log: write raw output (portal backend handles cursor/erase
         # sequences for progress bar rendering and block mode detection)
@@ -209,6 +278,10 @@ def main() -> None:
 
     # Flush what the decoder and the clean stream were still holding
     remaining = decoder.decode(b"", final=True)
+    try:
+        remaining = redactor.feed(remaining) + redactor.flush()
+    except Exception:
+        remaining = _WITHHELD
     if remaining:
         _write(portal_fd, remaining.encode("utf-8"))
     cleaned = clean.feed(remaining) + clean.flush()

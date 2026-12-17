@@ -12,10 +12,16 @@ from urllib.parse import urlparse
 from cachetools import TTLCache
 import ipaddress
 import logging
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "portal"))
+from access_check import AccessCheck  # noqa: E402
 
 cloudflare_metrics = os.environ.get("CLOUDFLARE_METRICS", "localhost:11113")
 public_ipaddr = None
 app = FastAPI()
+# ADR 0078: the portal is the tunnel manager's only caller, and it calls directly.
+app.add_middleware(AccessCheck, allow_caddy=False)
 
 
 CLOUDFLARED_BIN = "/opt/portal-aio/tunnel_manager/cloudflared"

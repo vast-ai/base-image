@@ -2075,6 +2075,61 @@ too, which turns the check off: a foreign Origin carrying valid Basic credential
   understands it (portal v3.1.7 and later). An older portal ignores it and the app's
   WebSockets fail as before.
 
+### Logs never carry a credential — ADR 0074, **GATED (L137)** for prints; redaction enforced by portal-aio test_redact.py, test_portal_log_redaction.py, test_caddy_banner.py and imagegen test_log_tee.py
+
+- A credential is the value (8 characters or more) of a variable named in the fixed list
+  or ending `_TOKEN`, `_API_KEY`, `_PASSWORD`, `_PASS`, `_SECRET`, `_SECRET_KEY`,
+  `_ACCESS_KEY` or `_AUTHKEY` (not `INSTANCE_TEST_REQUIRE_PASS`), from
+  the process environment, `/etc/environment` or `$WORKSPACE/.env` (every value a name
+  has in any of them), plus the generated password and the cookie key (line 2 of
+  `/etc/vast-portal/cookie-key`). A value with escape sequences between its characters
+  still matches. The one definition is `portal-aio/portal/redact.py`; `log-tee` loads it
+  from `/opt/portal-aio`, and L137 reads its name rule.
+- The portal's live stream, its replay and `/download-logs` are redacted, so every image
+  gets this with the portal update. `log-tee` redacts its three outputs on images built
+  from now on.
+- A value cut across two reads is held until the next read decides, so it never leaves
+  in two halves.
+- The Caddy banner names where the credentials are and prints none. A generated password
+  goes to the console only, through `VAST_CONSOLE_FD` (kept by `logging.sh` before
+  `log-tee` when `caddy.sh` asks with `keep_console=1`, closed in `log-tee` itself,
+  handed to the configurator alone and closed before Caddy starts), and is recorded first in `/run/vast-portal/generated-password` for the
+  redactors.
+- L137: no `echo`/`printf` in the base `ROOT/` expands a credential variable
+  (`${#NAME}` and `${NAME:+...}` are allowed), and no `print()` in `portal-aio` uses one.
+
+### Credentials the browser adds by itself pass cross-site only for reads — ADR 0075, **enforced by portal-aio test_origin_rule_real_caddy.py (real Caddy 2.8.4 and 2.11.7) and base test 29 (required by the base and pytorch QA gates)**
+
+On a site that signs in, a request that relies on the cookie or a cached Basic login is
+served only when it has no `Origin`, its `Origin` is the origin it arrived on (scheme
+from `Cf-Visitor` through a tunnel, then `Host` as received), its `Origin` is listed in
+`CADDY_CORS_ALLOWED_ORIGINS`, or it is a `GET`/`HEAD`/`OPTIONS` with no `Upgrade`.
+Anything else gets `403` with `X-Vast-Refused: origin`.
+
+- The rule is for the credentials a browser adds by itself, the cookie and a cached
+  Basic login; Bearer and `?token=` are matched before the cookie.
+- The matcher states when a request is allowed, so a CEL evaluation error never lets a
+  request through (upstream Caddy 2.8.4 and 2.11.7, and the fork build older images
+  carry, answer `500`).
+- `null` in `CADDY_CORS_ALLOWED_ORIGINS` is ignored.
+- `*` in `CADDY_CORS_ALLOWED_ORIGINS` turns the rule off, and the config writer says so
+  in its log.
+
+### The sign-in cookie never holds the instance token, and the Caddyfile holds no credential — ADR 0077, **enforced by portal-aio tests (test_origin_rule_real_caddy.py, test_portal_application_links.py) and base test 26**
+
+- The cookie's value is a random key in `/etc/vast-portal/cookie-key`, tied to the
+  container label and to the credentials, so a snapshot or committed image started
+  elsewhere makes a new one and changing the web password replaces it. A cookie
+  holding the token or the web password opens nothing.
+- Every credential Caddy compares (token, web password, cookie key, password hash) is in
+  `/etc/vast-portal/auth.caddy` (`0600`, directory `0700`), which `/etc/Caddyfile`
+  imports. The Caddyfile stays world-readable because non-root programs read it
+  (Selkies looks for `tls` to choose its transport); writing it `0600` breaks them.
+- `?token=` accepts the cookie key as well as the token, for links the portal opens on
+  another host name (a tunnel); Bearer does not.
+- `/get-applications` returns plain links. It hands the cookie key to the page only when
+  the request already presents it, and leaves out the platform's own Jupyter (launch mode).
+
 ### Selkies is pinned, identical across desktop images, and installed wherever they build — ADR 0050, **GATED (L102, L103)**
 
 Selkies 2.0 shipped on 2026-09-23 and upstream deleted every 1.x release (and 1.x left

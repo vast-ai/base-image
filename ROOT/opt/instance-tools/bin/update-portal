@@ -96,6 +96,7 @@ fi
 
 echo "Update completed successfully!"
 echo "Portal updated to version $(< "$INSTALL_ROOT/portal-aio/VERSION")"
-echo "You may need to restart the instance_portal and tunnel_manager services for changes to take effect."
+echo "Restart the portal services for changes to take effect, Caddy first:"
+echo "  supervisorctl restart caddy instance_portal tunnel_manager"
 
 exit 0

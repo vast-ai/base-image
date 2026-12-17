@@ -111,20 +111,20 @@ if [[ -f /etc/supervisor/conf.d/syncthing.conf ]] && portal_has_entry "syncthing
     assert_service_serving syncthing 18384
     echo "  -- syncthing --"
 
-    # insecure-admin-access is enabled so no API key needed for local requests.
-    # But the GUI may still require it — try without, then with OPEN_BUTTON_TOKEN.
+    # The REST API wants the GUI's API key: syncthing.sh keeps it, private, beside the
+    # config (it is no longer the instance token). The key in the file must be the one
+    # Syncthing uses, and another key must be refused.
+    st_key=$(cat "${STCONFDIR:-/opt/syncthing/config}/vast-gui-apikey" 2>/dev/null)
     status_json=""
-    for header in "" "X-API-Key: ${OPEN_BUTTON_TOKEN:-}"; do
-        if [[ -n "$header" ]]; then
-            status_json=$(curl -sf --max-time 5 -H "$header" http://127.0.0.1:18384/rest/system/status 2>/dev/null)
-        else
-            status_json=$(curl -sf --max-time 5 http://127.0.0.1:18384/rest/system/status 2>/dev/null)
-        fi
-        if echo "$status_json" | python3 -c "import sys,json; d=json.load(sys.stdin); d['myID']" 2>/dev/null; then
-            break
-        fi
-        status_json=""
-    done
+    if [[ -n "$st_key" ]]; then
+        status_json=$(curl -sf --max-time 5 -H "X-API-Key: ${st_key}" http://127.0.0.1:18384/rest/system/status 2>/dev/null)
+        echo "$status_json" | python3 -c "import sys,json; d=json.load(sys.stdin); d['myID']" 2>/dev/null || status_json=""
+        wrong=$(curl -s -o /dev/null --max-time 5 -w '%{http_code}' -H "X-API-Key: not-the-key" http://127.0.0.1:18384/rest/system/status 2>/dev/null)
+        [[ "$wrong" == 403 || "$wrong" == 401 ]] \
+            || fail_later "syncthing-key" "a wrong API key got ${wrong}, expected 401/403"
+    else
+        fail_later "syncthing-key" "no API key file beside Syncthing's config"
+    fi
 
     if [[ -n "$status_json" ]]; then
         version=$(echo "$status_json" | python3 -c "import sys,json; print(json.load(sys.stdin).get('version','?'))" 2>/dev/null)

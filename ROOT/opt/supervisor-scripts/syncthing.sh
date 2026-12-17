@@ -12,8 +12,17 @@ export STCONFDIR=${STCONFDIR:-/opt/syncthing/config}
 export STDATADIR=${STDATADIR:-/opt/syncthing/data}
 
 GUI_ADDR="127.0.0.1:18384"
-API_KEY=${OPEN_BUTTON_TOKEN:-$(openssl rand -hex 16)}
-CLI="/opt/syncthing/syncthing cli --gui-address=${GUI_ADDR} --gui-apikey=${API_KEY}"
+# A key of Syncthing's own, new each start. Kept beside the config, readable only by the
+# account Syncthing runs as and root, for local tools that call Syncthing's REST API
+# (the instance tests read it there).
+API_KEY_FILE="${STCONFDIR}/vast-gui-apikey"
+mkdir -p "${STCONFDIR}"
+(umask 077; openssl rand -hex 32 > "$API_KEY_FILE")
+# Syncthing (serve and cli) reads the key from the environment, which keeps it off
+# the command line, where every process in the container could read it.
+STGUIAPIKEY=$(<"$API_KEY_FILE")
+export STGUIAPIKEY
+CLI="/opt/syncthing/syncthing cli --gui-address=${GUI_ADDR}"
 
 run_with_retry() {
     local max_attempts=${MAX_RETRY:-30}
@@ -43,7 +52,6 @@ fi
     --no-restart \
     --no-browser \
     --gui-address="${GUI_ADDR}" \
-    --gui-apikey="${API_KEY}" \
     --no-upgrade 2>&1 &
 syncthing_pid=$!
 

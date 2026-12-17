@@ -22,7 +22,7 @@ is_serverless && test_skip "serverless (no caddy)"
 # ── OPEN_BUTTON_TOKEN is required ────────────────────────────────────
 
 [[ -n "${OPEN_BUTTON_TOKEN:-}" ]] || test_fail "OPEN_BUTTON_TOKEN is not set"
-echo "  OPEN_BUTTON_TOKEN=${OPEN_BUTTON_TOKEN:0:8}..."
+echo "  OPEN_BUTTON_TOKEN is set (${#OPEN_BUTTON_TOKEN} characters)"
 
 # ── AUTH_EXCLUDE — ports that bypass auth ─────────────────────────────
 
@@ -42,10 +42,24 @@ is_excluded() {
 
 # ── WEB_PASSWORD — set if absent, restart caddy ──────────────────────
 
+# Changing the credentials gives the sign-in cookie a new key, which would sign the
+# user's browsers out (ADR 0077). Keep the key file, and put it back before each restart
+# that returns to the original credentials: the key it holds is bound to those, so
+# Caddy keeps it.
+cookie_key_file=/etc/vast-portal/cookie-key
+saved_cookie_key=""
+if [[ -f $cookie_key_file ]]; then
+    saved_cookie_key=$(umask 077; mktemp /run/vast-test-cookie-key.XXXXXX)
+    cp -p "$cookie_key_file" "$saved_cookie_key"
+fi
+restore_cookie_key() {
+    [[ -n $saved_cookie_key ]] && cp -p "$saved_cookie_key" "$cookie_key_file"
+}
+
 auth_modified=false
 if [[ -z "${WEB_PASSWORD:-}" ]]; then
     test_web_pass="testpass_$(openssl rand -hex 8)"
-    echo "  WEB_PASSWORD not set — creating: ${test_web_pass}"
+    echo "  WEB_PASSWORD not set — creating a temporary one"
 
     sed -i '/^WEB_PASSWORD=/d' /etc/environment 2>/dev/null
     echo "WEB_PASSWORD=\"${test_web_pass}\"" >> /etc/environment
@@ -57,7 +71,7 @@ if [[ -z "${WEB_PASSWORD:-}" ]]; then
     wait_for_caddy_ports || test_fail "caddy did not rebind its ports after restart (see WARN above)"
     auth_modified=true
 else
-    echo "  WEB_PASSWORD=${WEB_PASSWORD:0:8}..."
+    echo "  WEB_PASSWORD is set (${#WEB_PASSWORD} characters)"
 fi
 
 basic_user="${WEB_USERNAME:-vastai}"
@@ -129,34 +143,34 @@ elif [[ -n "$test_port" ]]; then
 
     # Bearer OPEN_BUTTON_TOKEN
     http_check \
-        "bearer ${OPEN_BUTTON_TOKEN:0:8}... (OBT)" "200|302" \
+        "bearer <token> (OBT)" "200|302" \
         $tls_flag -H "Authorization: Bearer ${OPEN_BUTTON_TOKEN}" "${base_url}/"
 
     # Bearer WEB_PASSWORD
     http_check \
-        "bearer ${WEB_PASSWORD:0:8}... (WEB_PASSWORD)" "200|302" \
+        "bearer <password> (WEB_PASSWORD)" "200|302" \
         $tls_flag -H "Authorization: Bearer ${WEB_PASSWORD}" "${base_url}/"
 
     # Basic auth: correct user + WEB_PASSWORD
     http_check \
-        "basic ${basic_user}:${WEB_PASSWORD:0:8}..." "200|302" \
+        "basic ${basic_user}:<password>" "200|302" \
         $tls_flag -u "${basic_user}:${WEB_PASSWORD}" "${base_url}/"
 
     # Basic auth: wrong username + correct password → 401
     http_check \
-        "basic wronguser:${WEB_PASSWORD:0:8}..." 401 \
+        "basic wronguser:<password>" 401 \
         $tls_flag -u "wronguser:${WEB_PASSWORD}" "${base_url}/"
 
     # If custom WEB_USERNAME, verify default vastai is rejected
     if [[ -n "${WEB_USERNAME:-}" && "${WEB_USERNAME}" != "vastai" ]]; then
         http_check \
-            "basic vastai:${WEB_PASSWORD:0:8}... (should reject)" 401 \
+            "basic vastai:<password> (should reject)" 401 \
             $tls_flag -u "vastai:${WEB_PASSWORD}" "${base_url}/"
     fi
 
     # Query param token → 302 redirect with cookie
     http_check \
-        "?token=${OPEN_BUTTON_TOKEN:0:8}... (query param)" "302|200" \
+        "?token=<token> (query param)" "302|200" \
         $tls_flag "${base_url}/?token=${OPEN_BUTTON_TOKEN}"
 
     # Wrong query param token → 401
@@ -164,17 +178,25 @@ elif [[ -n "$test_port" ]]; then
         "?token=WRONG_TOKEN (query param)" 401 \
         $tls_flag "${base_url}/?token=wrong_token_value"
 
-    # Cookie auth: capture cookie from ?token= redirect, then use it
+    # Cookie auth: take the cookie from the ?token= redirect, then use it
     cookie_name="${VAST_CONTAINERLABEL:-C.unknown}_auth_token"
     cookie_val=$(curl -s --max-time "$HTTP_CHECK_MAX_TIME" ${tls_flag:-} -D- -o /dev/null \
         "${base_url}/?token=${OPEN_BUTTON_TOKEN}" 2>/dev/null \
         | grep -oP "${cookie_name}=\K[^;]+")
     if [[ -n "$cookie_val" ]]; then
-        echo "  cookie received: ${cookie_name}=${cookie_val:0:8}..."
+        echo "  cookie received: ${cookie_name}=<cookie value>"
+
+        # The cookie holds a key of its own, never the token (ADR 0077)
+        if [[ "$cookie_val" == "$OPEN_BUTTON_TOKEN" || ( -n "${WEB_PASSWORD:-}" && "$cookie_val" == "$WEB_PASSWORD" ) ]]; then
+            fail_later "cookie-key" "the sign-in cookie holds the instance token"
+        fi
+        if (( ${#OPEN_BUTTON_TOKEN} >= 8 )) && grep -qF -- "$OPEN_BUTTON_TOKEN" /etc/Caddyfile; then
+            fail_later "caddyfile-secret" "/etc/Caddyfile contains the instance token"
+        fi
 
         # Valid cookie → 200
         http_check \
-            "cookie ${cookie_name}=${cookie_val:0:8}..." "200|302" \
+            "cookie ${cookie_name}=<cookie value>" "200|302" \
             $tls_flag -b "${cookie_name}=${cookie_val}" "${base_url}/"
 
         # Fake cookie value → 401
@@ -184,7 +206,7 @@ elif [[ -n "$test_port" ]]; then
 
         # Wrong cookie name, correct value → 401
         http_check \
-            "cookie wrong_name=${cookie_val:0:8}..." 401 \
+            "cookie wrong_name=<cookie value>" 401 \
             $tls_flag -b "wrong_cookie_name=${cookie_val}" "${base_url}/"
     else
         fail_later "cookie-auth" "?token= did not return a Set-Cookie header"
@@ -217,16 +239,17 @@ elif [[ -n "$test_port" ]]; then
 
         # Custom user + WEB_PASSWORD → should work
         http_check \
-            "basic ${test_web_user}:${WEB_PASSWORD:0:8}..." "200|302" \
+            "basic ${test_web_user}:<password>" "200|302" \
             $tls_flag -u "${test_web_user}:${WEB_PASSWORD}" "${base_url}/"
 
         # Default vastai + WEB_PASSWORD → should be rejected
         http_check \
-            "basic vastai:${WEB_PASSWORD:0:8}... (should reject)" 401 \
+            "basic vastai:<password> (should reject)" 401 \
             $tls_flag -u "vastai:${WEB_PASSWORD}" "${base_url}/"
 
         # Restore: remove custom username and restart
         sed -i '/^WEB_USERNAME=/d' /etc/environment
+        restore_cookie_key
         supervisorctl restart caddy &>/dev/null \
         || test_fail "supervisorctl restart caddy failed — supervisord unreachable?"
         wait_for_caddy_ports || test_fail "caddy did not rebind its ports after restart (see WARN above)"
@@ -294,6 +317,7 @@ if [[ -z "${AUTH_EXCLUDE:-}" && -n "$test_port" ]]; then
     fi
 
     sed -i '/^AUTH_EXCLUDE=/d' /etc/environment
+    restore_cookie_key
     supervisorctl restart caddy &>/dev/null \
         || test_fail "supervisorctl restart caddy failed — supervisord unreachable?"
     wait_for_caddy_ports || test_fail "caddy did not rebind its ports after restart (see WARN above)"
@@ -355,10 +379,12 @@ if $auth_modified; then
     echo ""
     echo "  cleaning up test password and restarting caddy..."
     sed -i '/^WEB_PASSWORD=/d' /etc/environment
+    restore_cookie_key
     supervisorctl restart caddy &>/dev/null \
         || test_fail "supervisorctl restart caddy failed — supervisord unreachable?"
     wait_for_caddy_ports || test_fail "caddy did not rebind its ports after restart (see WARN above)"
 fi
+[[ -n $saved_cookie_key ]] && rm -f "$saved_cookie_key"
 
 # ── Report ───────────────────────────────────────────────────────────
 

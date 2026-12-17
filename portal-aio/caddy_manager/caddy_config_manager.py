@@ -1,4 +1,8 @@
+import hashlib
+import hmac
 import os
+import re
+import secrets
 import stat
 import tempfile
 import yaml
@@ -15,6 +19,72 @@ CADDY_CONFIG = "/etc/Caddyfile"
 CERT_PATH = "/etc/instance.crt"
 KEY_PATH = "/etc/instance.key"
 MAX_RETRIES = 5
+
+# ADR 0077: the sign-in cookie holds a random key of its own, made once per container,
+# never the instance token. Everything that carries a credential (the key, the token
+# matchers, the password hash) is written to AUTH_SNIPPETS_FILE, root-only, which the
+# Caddyfile imports. The Caddyfile itself stays readable: non-root programs read it
+# (Selkies checks it for `tls` to choose its transport).
+KEY_DIR = "/etc/vast-portal"
+COOKIE_KEY_FILE = "cookie-key"
+# ADR 0078: Caddy sends the portal this key, made once per container, on the routes it
+# forwards to the portal; the portal accepts a request from outside the container only
+# when it carries the key. The header that sends it is in AUTH_SNIPPETS_FILE.
+EDGE_KEY_FILE = "edge-key"
+EDGE_HEADER = "X-Vast-Portal-Edge"
+AUTH_SNIPPETS_FILE = os.path.join(KEY_DIR, "auth.caddy")
+# ADR 0074: a password generated here is recorded root-only for the log redactors
+# (portal/redact.py reads this path) and shown on the console only.
+GENERATED_PASSWORD_DIR = "/run/vast-portal"
+GENERATED_PASSWORD_FILE = os.path.join(GENERATED_PASSWORD_DIR, "generated-password")
+_KEY_RE = re.compile(r"[0-9a-f]{64}")
+
+
+def _write_private(path, text):
+    """Write a root-only file under KEY_DIR, replacing it whole."""
+    os.makedirs(KEY_DIR, mode=0o700, exist_ok=True)
+    os.chmod(KEY_DIR, 0o700)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _binding(key, bound_to):
+    return hmac.new(key.encode(), bound_to.encode(), hashlib.sha256).hexdigest()
+
+
+def read_instance_key(name, label, bound_to=None):
+    """The stored key, or None when there is none, it belongs to another label, or
+    (when bound_to is given) it was made for other credentials. The file is the label,
+    the key and a keyed hash of the credentials, one per line; the portal reads only
+    the first two."""
+    try:
+        with open(os.path.join(KEY_DIR, name)) as f:
+            saved_label, key, saved_binding = (f.read().split("\n") + ["", "", ""])[:3]
+    except OSError:
+        return None
+    if saved_label != (label or "") or not _KEY_RE.fullmatch(key):
+        return None
+    if bound_to is not None and not hmac.compare_digest(saved_binding, _binding(key, bound_to)):
+        return None
+    return key
+
+
+def instance_key(name, label, bound_to=""):
+    """Return the key stored under KEY_DIR/<name>, making a new one when there is
+    none, it is malformed, or it was made for another container label or other
+    credentials. Tying the key to the label means a snapshot or a committed image never
+    carries a working key into another instance; tying it to the credentials means
+    changing the web password signs every browser out
+    (ADR 0077)."""
+    key = read_instance_key(name, label, bound_to)
+    if key:
+        return key
+    key = secrets.token_hex(32)
+    _write_private(os.path.join(KEY_DIR, name), f"{label or ''}\n{key}\n{_binding(key, bound_to)}\n")
+    return key
 
 
 def load_config(yaml_path='/etc/portal.yaml'):
@@ -248,9 +318,26 @@ def wait_for_valid_certs():
 
 
 def is_port_auth_excluded(external_port):
-    auth_exclude = os.getenv('AUTH_EXCLUDE', '')
-    excluded_ports = [int(port.strip()) for port in auth_exclude.split(',') if port.strip()]
+    excluded_ports = set()
+    for port in os.getenv('AUTH_EXCLUDE', '').split(','):
+        try:
+            excluded_ports.add(int(port.strip()))
+        except ValueError:
+            pass  # an entry that is not a port excludes nothing
     return external_port in excluded_ports
+
+
+def caddy_serves(app):
+    """Whether Caddy has a site for this entry: a proxied port the platform maps."""
+    return (app['external_port'] != app['internal_port']
+            and bool(os.environ.get(f"VAST_TCP_PORT_{app['external_port']}")))
+
+
+def site_signs_in(app, enable_auth):
+    """Whether this entry's site asks for sign-in. The one rule for the site blocks and
+    for whether the Basic login snippet exists: a site importing a snippet that was
+    not written would stop Caddy loading at all."""
+    return enable_auth and caddy_serves(app) and not is_port_auth_excluded(app['external_port'])
 
 
 def generate_caddyfile(config):
@@ -309,24 +396,31 @@ def generate_caddyfile(config):
 
     admin_block = '' if enable_admin else 'admin off'
 
-    # Escape passwords for use in CEL expression strings (backtick-delimited).
-    # Backslashes and double-quotes must be escaped for CEL string literals.
+    # Escape a value for a CEL string literal that sits inside a backtick Caddyfile
+    # token. The Caddyfile has no escapes inside backticks (a backtick ends the
+    # token) and Caddy rewrites {name} as a placeholder even inside a CEL string, so
+    # those characters, the CEL quote and backslash, and control characters become
+    # CEL hex escapes. Everything else stays literal, so a log line that quotes the
+    # expression still shows the plain value for the redactors to find.
     def cel_escape(s):
-        return s.replace('\\', '\\\\').replace('`', '\\`').replace('"', '\\"').replace('\r', '').replace('\n', '')
+        return ''.join(f'\\x{ord(ch):02x}' if ch in '\\"`{}' or ord(ch) < 0x20 or ord(ch) == 0x7f else ch
+                       for ch in s.replace('\r', '').replace('\n', ''))
 
-    cel_web_password = cel_escape(web_password)
-    cel_open_button_token = cel_escape(open_button_token)
+    # ADR 0077: the cookie carries this key, never the instance token or the web
+    # password. Hex only, so it needs no escaping anywhere it is written.
+    cookie_key = instance_key(COOKIE_KEY_FILE, caddy_identifier,
+                              "\0".join((web_username, web_password, open_button_token)))
 
     # Build token matchers - always use CEL expressions for safety.
     # Simple query/header_regexp matchers break with regex-special chars in passwords (e.g. * + .)
-    if web_password == open_button_token:
-        token_cel = f'{{http.request.uri.query.token}} == "{cel_web_password}"'
-        cookie_cel = f'{{http.request.header.Cookie}}.contains("{caddy_identifier}_auth_token={cel_web_password}")'
-        bearer_cel = f'{{http.request.header.Authorization}} == "Bearer {cel_web_password}"'
-    else:
-        token_cel = f'{{http.request.uri.query.token}} == "{cel_web_password}" || {{http.request.uri.query.token}} == "{cel_open_button_token}"'
-        cookie_cel = f'{{http.request.header.Cookie}}.contains("{caddy_identifier}_auth_token={cel_web_password}") || {{http.request.header.Cookie}}.contains("{caddy_identifier}_auth_token={cel_open_button_token}")'
-        bearer_cel = f'{{http.request.header.Authorization}} == "Bearer {cel_web_password}" || {{http.request.header.Authorization}} == "Bearer {cel_open_button_token}"'
+    passwords = [cel_escape(web_password)]
+    if open_button_token != web_password:
+        passwords.append(cel_escape(open_button_token))
+    # ?token= also takes the cookie key: a tunnel link carries it, because a tunnel is
+    # its own site and the cookie set on the instance's address is not sent to it.
+    token_cel = " || ".join(f'{{http.request.uri.query.token}} == "{v}"' for v in passwords + [cookie_key])
+    cookie_cel = f'{{http.request.header.Cookie}}.contains("{caddy_identifier}_auth_token={cookie_key}")'
+    bearer_cel = " || ".join(f'{{http.request.header.Authorization}} == "Bearer {v}"' for v in passwords)
 
     # A valid ?token= request is treated as an interactive browser navigation
     # when it asks for HTML (sent on both http and https) or carries a top-level
@@ -357,6 +451,17 @@ def generate_caddyfile(config):
         }}
     }}'''
 
+    # ADR 0075: a request riding on a credential the browser adds by itself (the
+    # cookie, a cached Basic login) passes only from the instance's own page, unless
+    # it is a plain read. The expression says when a request is ALLOWED, so one that
+    # fails to evaluate never lets a request through (Caddy answers 500).
+    same_origin_cel = same_origin_expression(cors_allowed_origins(), cel_escape)
+    same_origin_matcher = f'''(same_origin_matcher) {{
+        @same_origin {{
+            expression `{same_origin_cel}`
+        }}
+    }}'''
+
     # Compression snippet
     compression_snippet = '''
     (compression) {
@@ -364,21 +469,34 @@ def generate_caddyfile(config):
     }
     ''' if enable_compression else ''
 
+    needs_auth = any(site_signs_in(a, enable_auth) for a in config.values())
+    edge_key = instance_key(EDGE_KEY_FILE, caddy_identifier)
+    auth_snippets = generate_auth_snippets(
+        [token_auth_matcher, token_auth_browser_matcher, cookie_matcher, bearer_matcher],
+        caddy_identifier, cookie_key, web_username, web_password, needs_auth)
+    auth_snippets += f'''
+(portal_edge_key) {{
+        header_up {EDGE_HEADER} "{edge_key}"
+    }}
+'''
+
     caddyfile = fr'''
     {{
         {admin_block}
         {servers_block}
     }}
 
+    import {AUTH_SNIPPETS_FILE}
+
     (noauth_matcher) {{
         @noauth {{
+            expression `{{http.request.header.Authorization}} == ""`
             path /.well-known/change-password
             path /manifest.json
             path /manifest.webmanifest
             path /site.webmanifest
             path /.well-known/security.txt
             path /security.txt
-            path /portal-resolver
         }}
     }}
 
@@ -396,13 +514,13 @@ def generate_caddyfile(config):
         }}
     }}
 
-    {token_auth_matcher}
+    {same_origin_matcher}
 
-    {token_auth_browser_matcher}
-
-    {cookie_matcher}
-
-    {bearer_matcher}
+    (origin_refused) {{
+        header X-Vast-Refused origin
+        header Cache-Control no-store
+        respond "{ORIGIN_REFUSED_BODY}" 403
+    }}
     {compression_snippet}
     '''
 
@@ -411,7 +529,7 @@ def generate_caddyfile(config):
         internal_port = app_config['internal_port']
         hostname = app_config['hostname']
 
-        if external_port == internal_port or not os.environ.get(f"VAST_TCP_PORT_{external_port}"):
+        if not caddy_serves(app_config):
             continue
 
         caddyfile += f":{external_port} {{\n"
@@ -431,14 +549,39 @@ def generate_caddyfile(config):
             # on-box agents and the boot path are unaffected.
             caddyfile += get_control_route_deny_block()
 
-        if enable_auth and not is_port_auth_excluded(external_port):
-            caddyfile += generate_auth_config(caddy_identifier, web_username, web_password, open_button_token, hostname, internal_port, flush_interval)
+        if site_signs_in(app_config, enable_auth):
+            caddyfile += generate_auth_config(hostname, internal_port, flush_interval)
         else:
             caddyfile += generate_noauth_config(hostname, internal_port, flush_interval)
                                                                
         caddyfile += "}\n\n"
 
-    return caddyfile, web_username, web_password, open_button_token
+    return caddyfile, auth_snippets, web_username, web_password, open_button_token
+
+
+def generate_auth_snippets(matchers, caddy_identifier, cookie_key, username, password, needs_auth):
+    """The snippets that hold a credential, for AUTH_SNIPPETS_FILE (ADR 0077).
+
+    The Caddyfile imports this file and uses the snippets by name, so nothing in the
+    Caddyfile itself can sign anyone in. The password hash is only made when a site
+    signs in (it runs `caddy hash-password`)."""
+    snippets = list(matchers)
+    snippets.append(f'''(set_auth_cookie) {{
+        header Set-Cookie "{caddy_identifier}_auth_token={cookie_key}; Path=/; Max-Age=604800; HttpOnly; SameSite=lax"
+    }}''')
+    if needs_auth:
+        # On stdin: an argument would be readable by every process in the container.
+        done = subprocess.run([CADDY_BIN, 'hash-password'], input=password + "\n",
+                              capture_output=True, text=True)
+        if done.returncode != 0:
+            raise RuntimeError(f"caddy hash-password failed ({done.returncode})")
+        hashed = done.stdout.strip().splitlines()[-1]
+        snippets.append(f'''(basic_login) {{
+        basic_auth {{
+            {username} "{hashed}"
+        }}
+    }}''')
+    return "\n\n".join(snippets) + "\n"
 
 def get_control_route_deny_block():
     """Refuse the provisioner control route on the public edge.
@@ -501,6 +644,49 @@ def get_not_ready_handler_block():
         }
     }'''
 
+ORIGIN_REFUSED_BODY = "Refused by the instance portal: this request came from another site's page."
+
+# A plain read: page loads, links and images arrive with or without an Origin from
+# many legitimate places (the Open button among them), so they are not checked. A
+# WebSocket is a GET with an Upgrade header, and over HTTP/2 a CONNECT, so neither
+# counts as a read.
+_READ_METHODS = '["GET", "HEAD", "OPTIONS"]'
+
+
+def cors_allowed_origins():
+    """The origins listed in CADDY_CORS_ALLOWED_ORIGINS, comma-separated."""
+    raw = os.environ.get("CADDY_CORS_ALLOWED_ORIGINS", "")
+    # "null" is the origin of every sandboxed frame and data: page, so it would let any
+    # of them through; it is never a real site to allow.
+    return [o.strip() for o in raw.split(",") if o.strip() and o.strip() != "null"]
+
+
+def same_origin_expression(allowed_origins, cel_escape):
+    """CEL for the @same_origin matcher (ADR 0075).
+
+    True when the request may pass on the cookie or a cached Basic login:
+      - no Origin (a script, curl, the readiness check);
+      - Origin equal to the origin it arrived on: the browser's scheme (from
+        Cf-Visitor through a tunnel, via the forwarded_protocol map), "://", and
+        the Host as received, port included. The match runs before the proxy step,
+        so CADDY_HEADER_UP_LOCALHOST's rewrite has not happened yet;
+      - Origin listed in CADDY_CORS_ALLOWED_ORIGINS;
+      - a read: GET, HEAD or OPTIONS with no Upgrade header.
+    A '*' in the list turns the rule off for the instance.
+    """
+    if "*" in allowed_origins:
+        return "true"
+    parts = [
+        '{http.request.header.Origin} == ""',
+        '{http.request.header.Origin} == {forwarded_protocol} + "://" + {http.request.hostport}',
+    ]
+    if allowed_origins:
+        listed = ", ".join(f'"{cel_escape(o)}"' for o in allowed_origins)
+        parts.append(f"{{http.request.header.Origin}} in [{listed}]")
+    parts.append(f'({{http.request.method}} in {_READ_METHODS} && {{http.request.header.Upgrade}} == "")')
+    return " || ".join(parts)
+
+
 def get_cors_block():
     """
     Generate a CORS header block for Caddy.
@@ -556,8 +742,12 @@ def get_reverse_proxy_block(hostname, internal_port, flush_interval):
     else:
         host_header = f"header_up Host {{upstream_hostport}}"
     
+    # Set, not added: a value sent by the client is replaced (ADR 0078).
+    edge_header = "import portal_edge_key" if internal_port == PORTAL_INTERNAL_PORT else ""
+
     return f'''reverse_proxy {hostname}:{internal_port} {{
             {host_header}
+            {edge_header}
             header_up X-Forwarded-Proto {{forwarded_protocol}}
             header_up X-Real-IP {{real_ip}}
             header_down -X-Portal-Placeholder
@@ -583,50 +773,36 @@ def generate_noauth_config(hostname, internal_port, flush_interval):
     '''
 
 
-def generate_auth_config(caddy_identifier, username, password, open_button_token, hostname, internal_port, flush_interval):
-    hashed_password = subprocess.check_output([CADDY_BIN, 'hash-password', '-p', password]).decode().strip()
+def generate_auth_config(hostname, internal_port, flush_interval):
     cors_block = get_cors_block()
     proxy_block = get_reverse_proxy_block(hostname, internal_port, flush_interval)
-
-    # Escape passwords for Caddy double-quoted string contexts (Set-Cookie headers)
-    def caddy_quote_escape(s):
-        return s.replace('\\', '\\\\').replace('"', '\\"').replace('\r', '').replace('\n', '')
-
-    safe_password = caddy_quote_escape(password)
-    safe_open_button_token = caddy_quote_escape(open_button_token)
 
     return f'''
     import noauth_matcher
     import real_ip_map
     import forwarded_protocol_map
 
-    route @noauth {{
-        route /portal-resolver {{
-            header Access-Control-Allow-Origin "*"
-            header Access-Control-Allow-Methods "GET, OPTIONS"
-            header Access-Control-Allow-Headers "*"
-            respond 200
-        }}
-
-        handle {{
-            {cors_block}
-            {proxy_block}
-        }}
+    route /portal-resolver {{
+        header Access-Control-Allow-Origin "*"
+        header Access-Control-Allow-Methods "GET, OPTIONS"
+        header Access-Control-Allow-Headers "*"
+        respond 200
     }}
 
     import token_auth_browser_matcher
     import token_auth_matcher
     import has_valid_auth_cookie_matcher
     import has_valid_bearer_token_matcher
+    import same_origin_matcher
 
     route @token_auth_browser {{
-        header Set-Cookie "{caddy_identifier}_auth_token={safe_open_button_token}; Path=/; Max-Age=604800; HttpOnly; SameSite=lax"
+        import set_auth_cookie
         uri query -token
         redir * {{uri}} 302
     }}
 
     route @token_auth {{
-        header Set-Cookie "{caddy_identifier}_auth_token={safe_open_button_token}; Path=/; Max-Age=604800; HttpOnly; SameSite=lax"
+        import set_auth_cookie
         uri query -token
         handle {{
             {cors_block}
@@ -634,13 +810,8 @@ def generate_auth_config(caddy_identifier, username, password, open_button_token
         }}
     }}
 
-    route @has_valid_auth_cookie {{
-        handle {{
-            {cors_block}
-            {proxy_block}
-        }}
-    }}
-
+    # Bearer before the cookie: a page cannot send it without already holding the
+    # token, so it is not subject to the origin rule (ADR 0075).
     route @has_valid_bearer_token {{
         handle {{
             {cors_block}
@@ -648,18 +819,72 @@ def generate_auth_config(caddy_identifier, username, password, open_button_token
         }}
     }}
 
-    route {{
-        basic_auth {{
-            {username} "{hashed_password}"
+    # The cookie and Basic are added by the browser itself, so they pass only from
+    # the instance's own page or as a plain read (ADR 0075). Everything here is a
+    # `route`, which keeps its written order: the refusal runs only when the nested
+    # route did not match.
+    route @has_valid_auth_cookie {{
+        route @same_origin {{
+            handle {{
+                {cors_block}
+                {proxy_block}
+            }}
         }}
-        header Set-Cookie "{caddy_identifier}_auth_token={safe_password}; Path=/; Max-Age=604800; HttpOnly; SameSite=lax"
+        import origin_refused
+    }}
 
-        handle {{
-            {cors_block}
-            {proxy_block}
+    route {{
+        # ADR 0078: browsers fetch some well-known files without credentials. Caddy
+        # answers those itself, with no sign-in challenge, and never passes them on;
+        # a signed-in request for the same path reaches the app as any other does.
+        respond @noauth 404
+        import basic_login
+        route @same_origin {{
+            import set_auth_cookie
+            handle {{
+                {cors_block}
+                {proxy_block}
+            }}
         }}
+        import origin_refused
     }}
 '''
+
+
+def banner_lines(username, generated):
+    """The login banner. It names where each credential is, never its value (ADR 0074)."""
+    lines = ["*****", "*", "* Automatic login is enabled via the 'Open' button"]
+    if generated:
+        lines += ["* Neither WEB_PASSWORD nor OPEN_BUTTON_TOKEN is set, so a password was",
+                  "* generated for this start. It is shown on the console only."]
+    else:
+        lines += [f"* Web login: user '{username}', password $WEB_PASSWORD if set, else $OPEN_BUTTON_TOKEN",
+                  "* API requests: Authorization: Bearer $OPEN_BUTTON_TOKEN (or $WEB_PASSWORD)"]
+    return lines + ["*", "*****"]
+
+
+def _record_generated_password(value):
+    os.makedirs(GENERATED_PASSWORD_DIR, mode=0o700, exist_ok=True)
+    os.chmod(GENERATED_PASSWORD_DIR, 0o700)
+    tmp = GENERATED_PASSWORD_FILE + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(value + "\n")
+    os.replace(tmp, GENERATED_PASSWORD_FILE)
+
+
+def _to_console(line):
+    """Write a line to the container's console only, past log-tee, so it is in no log
+    file. logging.sh keeps the console open as VAST_CONSOLE_FD. On an image whose
+    logging.sh does not, the line is printed and the portal's readers redact it."""
+    fd = os.environ.get("VAST_CONSOLE_FD", "")
+    if fd.isdigit():
+        try:
+            os.write(int(fd), (line + "\n").encode())
+            return
+        except OSError:
+            pass
+    print(line)
 
 
 def main():
@@ -673,28 +898,29 @@ def main():
 
     try:
         config = load_config()
-        caddyfile_content, username, password, open_token = generate_caddyfile(config)
-        
-        with open('/etc/Caddyfile', 'w') as f:
+        caddyfile_content, auth_snippets, username, password, open_token = generate_caddyfile(config)
+
+        # Credentials first and root-only; the Caddyfile that imports them stays
+        # readable and carries none (ADR 0077).
+        _write_private(AUTH_SNIPPETS_FILE, auth_snippets)
+        with open(CADDY_CONFIG, 'w') as f:
             f.write(caddyfile_content)
-        
+
         subprocess.run([CADDY_BIN, 'fmt', '--overwrite', CADDY_CONFIG])
-        
-        print("*****")
-        print("*")
-        print("*")
-        print("* Automatic login is enabled via the 'Open' button")
-        if password != open_token:
-            print(f"* Your web credentials are: {username} / {password}")
-            print(f"* Open button token is also valid: {open_token}")
-        else:
-            print(f"* Your web credentials are: {username} / {password}")
-        print("*")
-        print(f"* To make API requests, pass an Authorization header (Authorization: Bearer {password})")
-        print("*")
-        print("*")
-        print("*****")
-  
+
+        if "*" in cors_allowed_origins():
+            print("* CADDY_CORS_ALLOWED_ORIGINS contains '*': the same-origin check for "
+                  "WebSockets and state-changing requests is off (ADR 0075)")
+
+        generated = password if not (os.environ.get('WEB_PASSWORD') or os.environ.get('OPEN_BUTTON_TOKEN')) else None
+        if generated:
+            # Recorded before anything is printed, so the redactors already know it.
+            _record_generated_password(generated)
+        for line in banner_lines(username, generated is not None):
+            print(line)
+        if generated:
+            _to_console(f"* Generated web login for this start: {username} / {generated}")
+
     except Exception as e:
         print(f"Error: {e}")
 

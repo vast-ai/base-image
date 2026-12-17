@@ -197,7 +197,9 @@ def test_every_copy_of_the_required_set_agrees(raw, wf):
     # which only base-qa's onstart exports.
     # 58 checks base-qa's comma-separated PROVISIONING_* values were split and applied
     # (ADR 0053); it skips without them, which only base-qa sets.
-    required = {"base/36-home-env-sync", "base/57-env-literal", "base/58-env-lists",
+    # 29 checks Caddy's same-origin rule on the portal's port (ADR 0075); it skips when
+    # sign-in is off, so it is required here, where sign-in is on.
+    required = {"base/29-caddy-origin-rule", "base/36-home-env-sync", "base/57-env-literal", "base/58-env-lists",
                 "base/60-gpu-cuda", "base/61-cuda-compute", "base/62-gpu-libraries"}
 
     cell = set(_job(wf, "qa")["with"]["require_tests"].split())

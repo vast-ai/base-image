@@ -9,9 +9,22 @@ if [[ -z "$logpath" ]]; then
     cleanlog="/var/log/${PROC_NAME}.log"
     [[ -f "$cleanlog" ]] && mv "${cleanlog}" "${cleanlog}.old"
 fi
+# A script that sets keep_console=1 before sourcing this file gets the container's own
+# stdout (the console) kept aside as VAST_CONSOLE_FD, before it goes through log-tee: a
+# line written there reaches the console only and is in no log file (ADR 0074). It is
+# not exported, and the script hands it to one command and then closes it, so no
+# service holds a channel past the redactors.
+if [[ ${keep_console:-} == 1 ]]; then
+    exec {VAST_CONSOLE_FD}>&1
+fi
 if command -v log-tee &>/dev/null; then
-    exec > >(log-tee "${logfile}")
+    tee_cmd=(log-tee "${logfile}")
 else
-    exec > >(tee -a "${logfile}")
+    tee_cmd=(tee -a "${logfile}")
+fi
+if [[ -n ${VAST_CONSOLE_FD:-} ]]; then
+    exec > >(exec "${tee_cmd[@]}" {VAST_CONSOLE_FD}>&-)  # the tee needs no console channel
+else
+    exec > >(exec "${tee_cmd[@]}")
 fi
 exec 2>&1
