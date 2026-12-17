@@ -8,8 +8,8 @@ ARG BASE_IMAGE
 # the whole patch, and the build fails unless it applied.
 FROM --platform=$BUILDPLATFORM golang:1.27.3-bookworm@sha256:21ade014faf952365b9ecbd8dbdb87176fbacb82fac9fb132d9f2a7b8cc3f132 AS caddy_builder
 
-ARG CADDY_VERSION=v2.11.7
-ARG CADDY_COMMIT=72dd0fb067f6d7826c7f79907670ba4a713bfe37
+ARG CADDY_VERSION=v2.11.9
+ARG CADDY_COMMIT=0d98caea58f794f88e709b1bef2880996a471bca
 ARG XCADDY_VERSION=v0.4.7
 ARG REPLACE_RESPONSE_COMMIT=80962887e4c680abfd1b11ce1403fa8cc0fdd3d6
 # x/net above Caddy's own requirement clears five reachable advisories (GO-2026-6603/6610/6611/6612/6617).
