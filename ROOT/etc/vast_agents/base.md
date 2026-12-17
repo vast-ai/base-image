@@ -116,9 +116,17 @@ curl -H "Authorization: Bearer $TOKEN" http://$PUBLIC_IPADDR:$VAST_TCP_PORT_8000
 Prefer the `direct_url` straight from the manifest — it already has the correct
 scheme and mapped port for this instance.
 
-Auth (Caddy edge) accepts the token three ways: `Authorization: Bearer <token>`,
-`?token=<token>`, or the `${VAST_CONTAINERLABEL}_auth_token` cookie. Basic-auth
-user is `vastai` (`$WEB_USERNAME`). Requests to a service's internal port over
+Auth (Caddy edge) accepts the token as `Authorization: Bearer <token>` or as
+`?token=<token>`. The Basic-auth password is `$WEB_PASSWORD` (user `$WEB_USERNAME`,
+default `vastai`), which is the token unless the template sets its own.
+A browser signing in gets a `${VAST_CONTAINERLABEL}_auth_token` cookie holding a
+separate random key, not the token, which changes when the label or the credentials
+change (delete `/etc/vast-portal/cookie-key` and restart caddy to replace it); scripts
+should send the Bearer header. A
+WebSocket or a write (POST, PUT, DELETE) that relies on the cookie or Basic must come
+from the instance's own page: another site's page is refused with `403` and
+`X-Vast-Refused: origin` (list extra origins in `CADDY_CORS_ALLOWED_ORIGINS`).
+Requests to a service's internal port over
 `localhost` bypass the edge and need no token. Disable auth with
 `ENABLE_AUTH=false`; exempt ports with `AUTH_EXCLUDE`.
 

@@ -10,6 +10,20 @@ window.InstancePortal = (function() {
     function escapeAttr(str) {
         return str.replace(/&/g, '&amp;').replace(/'/g, '&#39;').replace(/"/g, '&quot;');
     }
+    // A link to another host name than this page's (a tunnel, or the instance's
+    // address when this page is on a tunnel) carries the cookie key, so that host
+    // can sign the browser in: the sign-in cookie belongs to one host name, whatever
+    // the port (ADR 0077). Never the instance token. Links to this page's own host
+    // stay plain.
+    function withKeyForOtherSite(url, token) {
+        if (!url || !token) return url;
+        try {
+            if (new URL(url, window.location.href).hostname === window.location.hostname) return url;
+        } catch (e) {
+            return url;
+        }
+        return url + (url.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
+    }
 
     const applications = {
         // Store for application data
@@ -132,6 +146,13 @@ window.InstancePortal = (function() {
                             return this.named_tunnel ? this.named_tunnel.tunnelUrl + this.open_path : null;
                         }
                     },
+                    // Links that open a site of their own carry the cookie key;
+                    // copied URLs stay plain (ADR 0077).
+                    "named_tunnel_link": {
+                        get() {
+                            return withKeyForOtherSite(this.named_tunnel_url, this.tunnel_token);
+                        }
+                    },
                     "quick_tunnel": {
                         get() {
                             try {
@@ -146,6 +167,11 @@ window.InstancePortal = (function() {
                             return this.quick_tunnel ? this.quick_tunnel.tunnelUrl + this.open_path : null;
                         }
                     },
+                    "quick_tunnel_link": {
+                        get() {
+                            return withKeyForOtherSite(this.quick_tunnel_url, this.tunnel_token);
+                        }
+                    },
                     "direct_url": {
                         get() {
                             return this._direct_url ? this._direct_url + this.open_path : null;
@@ -154,11 +180,16 @@ window.InstancePortal = (function() {
                             this._direct_url = value;
                         }
                     },
+                    "direct_url_link": {
+                        get() {
+                            return withKeyForOtherSite(this.direct_url_full, this.tunnel_token);
+                        }
+                    },
                     "direct_url_full": {
                         get() {
                             let redir_flag = "";
                             if (this.external_port == 1111) {
-                                redir_flag = "&redir=false";
+                                redir_flag = (this.open_path.includes("?") ? "&" : "?") + "redir=false";
                             }
                             return this._direct_url ? this._direct_url + this.open_path + redir_flag : null;
                         }
@@ -194,7 +225,7 @@ window.InstancePortal = (function() {
                         <div class="item">
                             <div>
                                 <div>Port: ${this.external_port}${this.mapped_port ? " → " + this.mapped_port : ""}</div>
-                                <div class="ip-info">IP: <a href="${this.direct_url_full}" target="_blank">${this.direct_url.split('//')[1].split(':')[0]}</a></div>
+                                <div class="ip-info">IP: <a href="${escapeAttr(this.direct_url_link)}" target="_blank">${this.direct_url.split('//')[1].split(':')[0]}</a></div>
                             </div>
                             <button class="copy-btn" onclick="window.app.url.copy('${escapeAttr(this.direct_url_full)}')">
                                 Copy URL
@@ -208,7 +239,7 @@ window.InstancePortal = (function() {
                             <div class="item">
                                 <div>
                                     <div>Port: ${this.external_port} → Named Tunnel</div>
-                                    <div class="ip-info">Link: <a href="${this.named_tunnel_url}" target="_blank">Secure Tunnel Link</a></div>
+                                    <div class="ip-info">Link: <a href="${escapeAttr(this.named_tunnel_link)}" target="_blank">Secure Tunnel Link</a></div>
                                 </div>
                                 <button class="copy-btn" onclick="window.app.url.copy('${escapeAttr(this.named_tunnel_url)}')">
                                     Copy URL
@@ -222,7 +253,7 @@ window.InstancePortal = (function() {
                             <div class="item">
                                 <div>
                                     <div>Port: ${this.external_port} → Quick Tunnel</div>
-                                    <div class="ip-info">Link: <a href="${this.quick_tunnel_url}" target="_blank">Secure Tunnel Link</a></div>
+                                    <div class="ip-info">Link: <a href="${escapeAttr(this.quick_tunnel_link)}" target="_blank">Secure Tunnel Link</a></div>
                                 </div>
                                 <button class="copy-btn" onclick="window.app.url.copy('${escapeAttr(this.quick_tunnel_url)}')">
                                     Copy URL
@@ -262,13 +293,13 @@ window.InstancePortal = (function() {
                     
                     let url = null;
                     if (app.named_tunnel && app.named_tunnel.status == "active") {
-                        url = app.named_tunnel_url;
+                        url = app.named_tunnel_link;
                     } else if (app.direct_url_full && instance.direct_https === "true") {
-                        url = app.direct_url_full;
+                        url = app.direct_url_link;
                     } else if (app.quick_tunnel && app.quick_tunnel.status == "active") {
-                        url = app.quick_tunnel_url;
+                        url = app.quick_tunnel_link;
                     } else if (app.direct_url_full) {
-                        url = app.direct_url_full;
+                        url = app.direct_url_link;
                     }
                     
                     if (url) {
@@ -2397,10 +2428,10 @@ window.InstancePortal = (function() {
                     // Instance Portal
                     app = this.applications.findByPort(1111)[0];
                     if (app.named_tunnel && app.named_tunnel_url) {
-                        window.location.href = app.named_tunnel_url;
+                        window.location.href = app.named_tunnel_link;
                     } else if (app.quick_tunnel_url && await this.tunnels.canResolve(app.quick_tunnel.tunnelUrl, 15000)) {
                         if (this._skipWaiting !== true) {
-                            window.location.href = app.quick_tunnel_url;
+                            window.location.href = app.quick_tunnel_link;
                         }
                     }
                     await new Promise(resolve => setTimeout(resolve, 5000));

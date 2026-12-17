@@ -90,3 +90,98 @@ def test_a_sequence_across_the_read_size_stays_out_of_the_clean_log(tmp_path):
     assert b"\x1b" not in clean and clean.endswith(b"INFO tail\n")
     assert done.stdout == clean
     assert portal.read_bytes() == data
+
+
+# --- ADR 0074: every output has credentials removed ------------------------- #
+
+REDACT = find_repo_root(Path(__file__).resolve()) / "portal-aio/portal/redact.py"
+TOKEN = "obt-0123456789abcdef"
+
+
+def _run_with_redact(tmp_path, data, module, env=None):
+    """Run log-tee as the image does, with its redact module path pointed at `module`."""
+    portal = tmp_path / "portal" / "svc.log"
+    portal.parent.mkdir(exist_ok=True)
+    wrapper = (
+        "import importlib.machinery, importlib.util, sys\n"
+        f"loader = importlib.machinery.SourceFileLoader('log_tee', {str(LOG_TEE)!r})\n"
+        "m = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))\n"
+        "loader.exec_module(m)\n"
+        f"m.REDACT_MODULE = {str(module)!r}\n"
+        f"sys.argv = ['log-tee', {str(portal)!r}]\n"
+        "m.main()\n"
+    )
+    env = {"PATH": "/usr/bin:/bin", "OPEN_BUTTON_TOKEN": TOKEN, **(env or {})}
+    done = subprocess.run([sys.executable, "-B", "-c", wrapper], input=data, env=env,
+                          capture_output=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    return portal.read_bytes(), (tmp_path / "svc.log").read_bytes(), done.stdout
+
+
+def test_a_credential_across_the_read_size_is_redacted_in_all_three_outputs(tmp_path):
+    assert REDACT.exists()  # else the run below would pass output through and prove nothing
+    data = b"x" * (8192 - 6) + f" token={TOKEN}\n".encode()
+    for out in _run_with_redact(tmp_path, data, REDACT):
+        assert TOKEN[:8].encode() not in out
+        assert out.endswith(b" token=$OPEN_BUTTON_TOKEN\n")
+
+
+def test_no_escape_log_tee_strips_can_join_a_credential(tmp_path, log_tee):
+    """The redactor must know every escape log-tee strips: one it does not know, inside a
+    token, hides the token from it, and stripping then joins the token again."""
+    assert REDACT.exists()
+    escapes = ["\x1b[1m", "\x1b7", "\x1bM", "\x1b[?25l", "\x1b[" + ";".join(["1"] * 300) + "m"]
+    data = TOKEN[:4] + "".join(e + TOKEN[4 + i] for i, e in enumerate(escapes)) + TOKEN[4 + len(escapes):]
+    for out in _run_with_redact(tmp_path, f"{data}\n".encode(), REDACT):
+        assert TOKEN not in log_tee._strip_escapes(out.decode())
+        assert "$OPEN_BUTTON_TOKEN" in out.decode()
+
+
+def test_a_multiline_credential_printed_on_a_terminal_is_redacted(tmp_path, log_tee):
+    """A terminal prints a value's newlines as \\r\\n, and log-tee turns them back into
+    \\n: the clean log must not get the value back, however the reads are cut."""
+    assert REDACT.exists()
+    secret = "first-secret-part\nsecond-secret-part"
+    data = "key: " + secret.replace("\n", "\r\n") + "\r\ndone\r\n"
+    for out in _run_with_redact(tmp_path, data.encode(), REDACT, env={"APP_SECRET": secret}):
+        assert b"secret-part" not in out and b"$APP_SECRET" in out
+    loader = importlib.machinery.SourceFileLoader("redact_under_test", str(REDACT))
+    redact = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(redact)
+    creds = redact.Credentials(environ={"APP_SECRET": secret}, env_file="", extra_sources=(),
+                               workspace_env_file="")
+    for i in range(1, len(data)):
+        r, clean = redact.StreamRedactor(creds), log_tee.CleanStream()
+        out = "".join(clean.feed(r.feed(p)) for p in (data[:i], data[i:]))
+        out += clean.feed(r.flush()) + clean.flush()
+        assert "secret-part" not in out and out == "key: $APP_SECRET\ndone\n", f"cut at {i}"
+
+
+def test_a_read_the_redactor_fails_on_is_withheld(tmp_path):
+    broken = tmp_path / "broken_redact.py"
+    broken.write_text("class Credentials:\n    pass\n"
+                      "class StreamRedactor:\n"
+                      "    def __init__(self, credentials): pass\n"
+                      "    def feed(self, text, final=False): raise RuntimeError\n"
+                      "    def flush(self): raise RuntimeError\n")
+    for out in _run_with_redact(tmp_path, f"token={TOKEN}\n".encode(), broken):
+        assert TOKEN.encode() not in out and b"withheld" in out
+
+
+@pytest.mark.parametrize("source", [
+    "raise ImportError('broken')\n",
+    "class Credentials:\n    def __init__(self): raise OSError\n"
+    "class StreamRedactor:\n    def __init__(self, c): pass\n",
+])
+def test_a_redactor_that_cannot_load_withholds(tmp_path, source):
+    # Installed but broken is not the same as absent: nothing unchecked is written.
+    broken = tmp_path / "broken_redact.py"
+    broken.write_text(source)
+    for out in _run_with_redact(tmp_path, f"token={TOKEN}\nmore\n".encode(), broken):
+        assert TOKEN.encode() not in out and b"withheld" in out
+
+
+def test_without_the_portal_module_output_passes_through(tmp_path):
+    data = f"token={TOKEN}\n".encode()
+    portal, clean, stdout = _run_with_redact(tmp_path, data, tmp_path / "missing.py")
+    assert portal == clean == stdout == data

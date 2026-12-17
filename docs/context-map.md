@@ -77,6 +77,12 @@ via `Dockerfile.extend`. `portal/portal.py` (serves capabilities at :11111),
 Caddy and Syncthing to listen as plain TCP on older images, `mptcp_off.py`, ADR 0061), `tunnel_manager/`
 (Cloudflare), `capabilities/`, `mcp_server/` (MCP tools for agents). Own pytest
 suite (`portal-aio/tests/`).
+Couplings outside the package: `ROOT/usr/local/bin/log-tee` loads
+`/opt/portal-aio/portal/redact.py` (one redactor for log-tee and the portal's
+log readers, ADR 0074); the portal owns `/etc/vast-portal/` (the sign-in cookie key
+and Caddy's credential snippets, ADR 0077; the key Caddy sends the portal, ADR 0078) and `/run/vast-portal/` (a generated
+password); `ROOT/opt/supervisor-scripts/caddy.sh` hands the configurator the
+console channel from `utils/logging.sh`.
 
 ## 5. provisioning/ & provisioning_scripts/
 Legacy/prototype provisioning path (distinct from the `lib/provisioner` package).

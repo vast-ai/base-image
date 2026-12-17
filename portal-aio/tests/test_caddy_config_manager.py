@@ -88,7 +88,7 @@ def _render(monkeypatch):
             "hostname": "localhost", "open_path": "/", "name": "Tensorboard",
         }
     }
-    caddyfile, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
+    caddyfile, _auth, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
     return caddyfile
 
 
@@ -284,7 +284,7 @@ def _render_with(monkeypatch, **env):
         monkeypatch.setenv(k, v)
     cfg = {"Tensorboard": {"external_port": 6006, "internal_port": 16006,
                            "hostname": "localhost", "open_path": "/", "name": "Tensorboard"}}
-    caddyfile, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
+    caddyfile, _auth, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
     return caddyfile
 
 
@@ -343,7 +343,7 @@ def _render_with_portal(monkeypatch):
             "hostname": "localhost", "open_path": "/", "name": "Tensorboard",
         },
     }
-    caddyfile, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
+    caddyfile, _auth, _u, _pw, _tok = ccm.generate_caddyfile(cfg)
     return caddyfile
 
 
@@ -412,7 +412,8 @@ def test_control_deny_precedes_proxy_in_compiled_caddy(monkeypatch, enable_auth)
     monkeypatch.setenv("ENABLE_AUTH", enable_auth)
     cfg = {"Instance Portal": {"external_port": 1111, "internal_port": 11111,
            "hostname": "localhost", "open_path": "/", "name": "Instance Portal"}}
-    cf, *_ = ccm.generate_caddyfile(cfg)
+    cf, auth, *_ = ccm.generate_caddyfile(cfg)
+    ccm._write_private(ccm.AUTH_SNIPPETS_FILE, auth)
     routes = _compiled_portal_routes(cf, caddy)
     deny = proxy = None
     for i, r in enumerate(routes):
@@ -439,3 +440,26 @@ def test_no_control_deny_without_portal(monkeypatch):
     cf, *_ = ccm.generate_caddyfile(cfg)
     assert "vast_control_routes" not in cf
     assert "/capabilities/provision" not in cf
+
+
+def test_a_bad_auth_exclude_entry_neither_breaks_the_config_nor_drops_sign_in(monkeypatch):
+    # The site blocks and the Basic login snippet follow one rule: a site that imports
+    # the snippet when it was not written would stop Caddy loading at all.
+    monkeypatch.setenv("VAST_CONTAINERLABEL", "testlabel")
+    monkeypatch.setenv("VAST_TCP_PORT_6006", "1")
+    monkeypatch.setenv("ENABLE_AUTH", "true")
+    monkeypatch.setenv("ENABLE_HTTPS", "false")
+    monkeypatch.setenv("OPEN_BUTTON_TOKEN", "token-for-the-test")
+    monkeypatch.setenv("AUTH_EXCLUDE", "x, 7860")
+    monkeypatch.setattr(ccm.subprocess, "run", lambda *a, **k: type(
+        "Done", (), {"returncode": 0, "stdout": "$2a$14$hash\n"})())
+    cfg = {"Tensorboard": {"external_port": 6006, "internal_port": 16006,
+                           "hostname": "localhost", "open_path": "/", "name": "Tensorboard"}}
+    caddyfile, snippets, *_ = ccm.generate_caddyfile(cfg)
+    assert "import basic_login" in caddyfile and "(basic_login)" in snippets
+
+
+def test_null_is_never_an_allowed_origin(monkeypatch):
+    # Sandboxed frames and data: pages all send Origin: null.
+    monkeypatch.setenv("CADDY_CORS_ALLOWED_ORIGINS", "null, https://app.example")
+    assert ccm.cors_allowed_origins() == ["https://app.example"]

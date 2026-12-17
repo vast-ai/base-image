@@ -107,16 +107,23 @@ The main page displays cards for each configured application with:
 
 Caddy enforces authentication on all proxied ports (unless excluded via `AUTH_EXCLUDE`).
 
-**Token methods** (checked in order):
-1. Query parameter: `?token=<token>`
-2. Cookie: `{VAST_CONTAINERLABEL}_auth_token` (set on first successful auth, 7-day HttpOnly)
-3. Bearer header: `Authorization: Bearer <token>`
+**Sign-in methods** (checked in order):
+1. Query parameter: `?token=<token>`. A browser page load gets the cookie and a redirect to the same address without the token.
+2. Bearer header: `Authorization: Bearer <token>`, for scripts and API clients.
+3. Cookie: `{VAST_CONTAINERLABEL}_auth_token`, 7-day HttpOnly. It holds a random key kept in `/etc/vast-portal/cookie-key` (root only), never the token. The key is replaced when the container label or the credentials change; delete the file and restart Caddy to replace it otherwise. Tunnel links carry the key as `?token=`, since the cookie does not reach a tunnel's hostname.
+4. Basic: user `WEB_USERNAME` (default `vastai`), password `WEB_PASSWORD` (the token when `WEB_PASSWORD` is not set).
+
+**Origin rule** — A WebSocket or a POST, PUT or DELETE that relies on the cookie or a Basic login must come from a page on the same address and port, or from a listed `CADDY_CORS_ALLOWED_ORIGINS` origin; otherwise Caddy answers `403` with `X-Vast-Refused: origin`. Requests with no `Origin` header (scripts) and requests with Bearer or `?token=` are not affected.
+
+**Credentials in logs** — The Caddy banner names where the credentials are and prints none. The portal's log stream, its replay and the log download remove known credential values, and so does `log-tee` on images that ship the new version.
 
 **Dual tokens** — Both `WEB_PASSWORD` and `OPEN_BUTTON_TOKEN` are accepted. If not set, `OPEN_BUTTON_TOKEN` is auto-generated with `shortuuid`.
 
 **HTTPS** — When `ENABLE_HTTPS=true` and valid TLS certificates exist at `/etc/instance.crt` and `/etc/instance.key`, Caddy terminates TLS and redirects HTTP to HTTPS.
 
-**Auth exclusions** — Ports listed in `AUTH_EXCLUDE` (comma-separated) skip authentication entirely. Certain paths (`/.well-known/acme-challenge`, `/manifest.json`, `/portal-resolver`) are always unauthenticated.
+**Auth exclusions** — Ports listed in `AUTH_EXCLUDE` (comma-separated) skip authentication entirely. Caddy answers `/portal-resolver` itself for everyone. Well-known files that browsers fetch without credentials (`/manifest.json` and similar) get a 404 from Caddy, with no sign-in prompt, unless the request is signed in (ADR 0078).
+
+**Portal services** — The portal API (`127.0.0.1:11111`) accepts callers inside the container, and requests forwarded by Caddy, which asks for sign-in first unless it is turned off. The tunnel manager (`127.0.0.1:11112`) accepts callers inside the container only (ADR 0078).
 
 ## Configuration
 
@@ -279,7 +286,7 @@ The portal runs in a Python virtual environment at `/opt/portal-aio/venv`. To up
 ```bash
 cd /opt/portal-aio
 ./venv/bin/pip install -r requirements.txt
-supervisorctl restart instance_portal tunnel_manager
+supervisorctl restart caddy instance_portal tunnel_manager
 ```
 
 Static assets are served directly by FastAPI — no build step required. Changes to `portal.js` or `style.css` take effect on browser refresh. Changes to Python files require a service restart.

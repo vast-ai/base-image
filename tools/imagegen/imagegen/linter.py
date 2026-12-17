@@ -119,6 +119,7 @@ RULES: list[tuple[str, str, str]] = [
     ("L115", ERROR, "A derivative or external image that overlays one of the CA-trust files (`lib/refresh-ca-data.sh`, `lib/pip-trust-floor.env` under its own `ROOT/opt/instance-tools/`) carries a byte-identical copy of the base's. Derivatives take these files from their dated base, so an image pinned to a base older than a CA-trust fix overlays the current copies as a one-off until the base is rebuilt; but its `COPY ./ROOT /` then shadows the base, and a copy left behind when the base changes again keeps the old floor and the old refresh -- the drift L110 exists to stop, invisible to L110 because L110 reads only the base's paths. Identical, or removed (ADR 0058)"),
     ("L135", ERROR, "A nightly step that builds more than one upstream line (a `for` loop over several tags, one of them a nightly tag) reads each line's age from the image config (`created`) and leaves a stale line out. Upstream stops publishing a nightly line without deleting its tag, so the tag keeps resolving to the last image it got: `vllm/vllm-openai:cu129-nightly` froze on 2026-10-14 and `cu134-nightly` on 2026-11-11, while `nightly` and `cu135-nightly` moved on. `build-vllm.yml` built every listed line, the frozen cu129 image crashed on boot (`libnvrtc.so.13` missing), its QA cell blocked, and a blocked cell skips the manifest merge for EVERY cell, so no nightly published for weeks with nothing in this tree changed. Read the age from the same config the CUDA label comes from (ADR 0035), leave a line older than the threshold out with a warning, and fail when the age cannot be read or no line is left (ADR 0072). Checked PER STEP, as L087 is. A nightly step with a single upstream tag (vllm-omni, sglang) is out of scope: it has no other line to fall back to"),
     ("L136", ERROR, "No code in the repo lists instances through Vast's retired v0 collection endpoint, `GET /api/v0/instances/`. Since 2026-12-07 it answers HTTP 410 `deprecated_endpoint`; the QA reaper died on it every sweep, and test_template.py's startup poll swallowed it as a transient blip on every tick, so every QA attempt idled to the poll timeout and was retried on another rented GPU. List through `/api/v1/instances/` and follow `next_token` (sent back as `after_token`) to the last page: the server returns at most 25 rows a page, and a client that reads one page silently misses the rest. Fires on the full path with no instance id after it and on a relative `/instances/` path in a file whose base URL is v0. The per-instance paths (`/api/v0/instances/{id}/` and below) are live and out of scope. Scans `.py`, `.sh`, `.yml`/`.yaml` and Dockerfiles outside docs, skipping `#` comment lines (prose about the retirement calls nothing); the linter and its own tests carry the pattern as fixtures and are skipped"),
+    ("L137", ERROR, "Nothing in the base `ROOT/` shell or in `portal-aio` prints a credential: no `echo`/`printf` expands a variable with a credential name (the rule in `portal-aio/portal/redact.py`: a fixed list such as `OPEN_BUTTON_TOKEN`, or a name ending `_TOKEN`, `_API_KEY`, `_PASSWORD`, `_PASS`, `_SECRET`, `_SECRET_KEY`, `_ACCESS_KEY`, `_AUTHKEY`), and no Python `print()` names a variable called password, token, secret or api key, or reads a credential-named variable from the environment. `${#NAME}` (its length) and `${NAME:+...}` (whether it is set) are allowed, and so is a credential's name as a label (in single quotes, after `\\$`, or as a Python string that is not an environment lookup). An echo that writes a config file is indistinguishable here, so derivative overlays (the Selkies TURN config) are out of scope; the base and the portal write none. ADR 0074"),
     ("L132", ERROR, "Every `pip install`/`uv pip install` of Ray (`ray` or `ray[...]`, any case) in an image's Dockerfile carries a version spec that excludes Ray 2.61 and every later release -- an upper bound such as `<2.61`, `<=2.60.1` or `==2.60.1`; `<3`, `==2.*`, `~=2.60` or a lower bound alone do not -- and the spec is quoted so the shell does not read `<` as a redirect. Recent upstream vLLM images (0.18 and later) ship no Ray, so the engine freeze these installs are constrained to holds none and an unbounded install took the newest release: Ray 2.61 turned token authentication on by default, `ray start --head` then exits for want of a token, and the engine crash-looped on every host with nothing in this tree changed. The 2.61 ceiling is ADR 0071's temporary pin and moves only with that decision; the build-time assertion in each Dockerfile is the backstop for Ray arriving by any route this rule cannot see (ADR 0071)"),
     ("L131", ERROR, "An external image's Dockerfile puts `/opt/sys-venv/shim` on `ENV PATH` ahead of the inherited `PATH`. When an instance is created in Jupyter launch mode the platform rebuilds the image and runs an unpinned `pip install jupyter ... ipython ...` with the first `pip` on PATH. `tools/convert-non-vast-image.sh` builds `/opt/sys-venv` with those packages already in it and a shim directory exposing its `pip`, so that install lands there and finds nothing to do. Without the shim on PATH the first `pip` is the ENGINE's, and the install changes the engine's own packages on every host, to whatever PyPI holds that day. Measured 2026-11-26 on vllm-omni v0.34.0, the one external image without the entry: the engine ships psutil 6.1.0, the newest ipython requires psutil >= 7, the platform's pip upgraded it in place, and on the instance `/venv/main` pointed at files that no longer existed and the engine could not import psutil. It failed on every draw. The entry was left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds it at boot; the platform's install runs at create, before any boot stage. External only: an image built on our base inherits the entry"),
     ("L130", ERROR, "A `uv pip install` into `/venv/main` in `tools/convert-non-vast-image.sh` or in an external image's Dockerfile carries a constraint file. On an external image `/venv/main` mirrors the engine's own packages (ADR 0048), and an install that is free to choose versions replaces a mirrored package with a newer copy whenever something it pulls asks for one. `venv-mirror verify` then fails the build, correctly: the engine would run the copy. Measured 2026-11-26 on the vllm-omni v0.34.0 build: the script's plain `uv pip install ipykernel` resolved ipython 9.19.1, which requires psutil >= 7; the engine ships psutil 6.1.0, so uv removed it and installed 7.2.2, and no v0.34.0 image could be built. Nothing in our tree had changed; the engine's psutil had. Constrained to what is already installed, the same command resolves ipython 9.12.0 and leaves psutil alone. The two Dockerfiles that add Ray already did this; the shared script did not. THIS RULE IS AN EARLY WARNING, NOT THE GATE. It reads `uv pip install` where `uv` is the command that runs and the environment is named by `--python`/`-p` (the directory or any path in it) or by a `VIRTUAL_ENV=`/`UV_PYTHON=` assignment in front of the command. It does not see `pip` run from the environment, an activated environment, `uv` behind a wrapper or with an option before `pip`, or an interpreter named through a variable. The gate for all of those is `venv-mirror verify --build`, which every image with a mirror runs and which fails the build on any replaced package"),
@@ -5112,6 +5113,104 @@ def check_no_v0_instance_list(repo: Path) -> Iterable[Finding]:
                           "to the last page (L136)")
 
 
+def _credential_name_rule(repo: Path) -> Callable[[str], bool]:
+    """The one definition of a credential name: the portal's log redactor's (ADR 0074)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("_vast_redact", repo / "portal-aio/portal/redact.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_credential_name
+
+
+_SHELL_SHEBANG = re.compile(rb"#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba)?sh\b")
+# $NAME or ${NAME...}; group 1 is `#` for a length, group 3 is `+` for "is it set".
+_SHELL_EXPANSION = re.compile(r"\$(?:\{(#)?)?([A-Za-z_][A-Za-z0-9_]*)(:?\+)?")
+_PY_CREDENTIAL_IDENT = re.compile(r"password|token|secret|api_?key", re.I)
+
+
+def _expanding_text(command: str) -> str:
+    """The parts of a shell command where `$` expands: single-quoted text and `\\$`
+    are dropped, since a credential's name there is only a label."""
+    out, i, dq = [], 0, False
+    while i < len(command):
+        c = command[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"':
+            dq = not dq
+        elif c == "'" and not dq:
+            j = command.find("'", i + 1)
+            i = len(command) if j < 0 else j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def _environ_key(node: ast.AST) -> str | None:
+    """The name a Python expression reads from the environment, when it is a literal:
+    os.environ[...], os.environ.get(...), os.getenv(...)."""
+    def is_environ(n):
+        return (isinstance(n, ast.Attribute) and n.attr == "environ") or \
+               (isinstance(n, ast.Name) and n.id == "environ")
+    key = None
+    if isinstance(node, ast.Subscript) and is_environ(node.value):
+        key = node.slice
+    elif isinstance(node, ast.Call) and node.args and isinstance(node.func, (ast.Attribute, ast.Name)):
+        f = node.func
+        if (isinstance(f, ast.Attribute) and ((f.attr == "get" and is_environ(f.value)) or f.attr == "getenv")) \
+                or (isinstance(f, ast.Name) and f.id == "getenv"):
+            key = node.args[0]
+    if isinstance(key, ast.Constant) and isinstance(key.value, str):
+        return key.value
+    return None
+
+
+def _shell_lines(path: Path) -> Iterable[tuple[int, str]]:
+    for lineno, line in enumerate(path.read_text(errors="replace").splitlines(), 1):
+        code = line.strip()
+        if code and not code.startswith("#"):
+            yield lineno, code
+
+
+def check_no_credential_printed(repo: Path) -> Iterable[Finding]:
+    """L137 (repo) — no echo/printf/print of a credential in the base ROOT/ or portal-aio
+    (ADR 0074)."""
+    if not (repo / "portal-aio/portal/redact.py").is_file():
+        return
+    is_credential = _credential_name_rule(repo)
+    for path in sorted((repo / "ROOT").rglob("*")):
+        if not path.is_file() or path.is_symlink():
+            continue
+        if path.suffix != ".sh" and not _SHELL_SHEBANG.match(path.read_bytes()[:64]):
+            continue
+        for lineno, code in _shell_lines(path):
+            for command in _SHELL_OPERATOR.split(code):
+                if not re.match(r"\s*(?:echo|printf)\b", command):
+                    continue
+                for m in _SHELL_EXPANSION.finditer(_expanding_text(command)):
+                    if not m.group(1) and not m.group(3) and is_credential(m.group(2)):
+                        yield Finding("L137", ERROR, "repo", f"{path.relative_to(repo)}:{lineno}",
+                                      f"prints ${m.group(2)}, a credential; name the variable instead "
+                                      "(`${#NAME}` or `${NAME:+set}` say it is there) (ADR 0074, L137)")
+    for path in sorted((repo / "portal-aio").rglob("*.py")):
+        if "tests" in path.parts:
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "print"):
+                continue
+            for sub in ast.walk(node):
+                named = sub.id if isinstance(sub, ast.Name) and _PY_CREDENTIAL_IDENT.search(sub.id) else None
+                key = _environ_key(sub)
+                if key and is_credential(key):
+                    named = key
+                if named:
+                    yield Finding("L137", ERROR, "repo", f"{path.relative_to(repo)}:{node.lineno}",
+                                  f"print() uses {named}, a credential; logs never carry one (ADR 0074, L137)")
+                    break
+
+
 REPO_CHECKS: list[Callable[[Path], Iterable[Finding]]] = [
     check_adr_secrets, check_internal_ticket_ids, check_update_portal_paths_agree,
     check_env_lists_use_the_splitter,
@@ -5140,7 +5239,8 @@ REPO_CHECKS: list[Callable[[Path], Iterable[Finding]]] = [
     check_base_defaults_are_dated,
     check_refresh_ca_data_ends_installs, check_ca_trust_overlays_match_base,
     check_xcaddy_with_is_versioned,
-    check_no_v0_instance_list]
+    check_no_v0_instance_list,
+    check_no_credential_printed]
 
 
 def lint_repo(repo: Path) -> list[Finding]:

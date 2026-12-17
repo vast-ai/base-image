@@ -686,14 +686,19 @@ def _auth_descriptor() -> dict:
         "enabled": enabled,
         # Token precedence: either is accepted by the Caddy edge.
         "token_env": ["OPEN_BUTTON_TOKEN", "WEB_PASSWORD"],
-        "methods": ["bearer", "cookie", "query"],
+        "methods": ["bearer", "query", "basic", "cookie"],
         "bearer_header": "Authorization: Bearer <token>",
+        "basic_user": os.environ.get("WEB_USERNAME", "vastai"),
+        # Browsers only: the cookie holds a random key of its own, never the token.
         "cookie_name": f"{label}_auth_token" if label else None,
         "query_param": "token",
         "excluded_ports": excluded,
         "note": (
-            "localhost requests to the service's internal port bypass the edge "
-            "and need no token; external requests go through Caddy and require one."
+            "Scripts send the Bearer header. The sign-in cookie holds a separate key and "
+            "a WebSocket or write that relies on it, or on Basic, must come from the "
+            "instance's own page (else 403, X-Vast-Refused: origin). localhost requests "
+            "to the service's internal port bypass the edge and need no token; external "
+            "requests go through Caddy and require one."
         ),
     }
 

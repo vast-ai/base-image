@@ -1,14 +1,16 @@
 #!/bin/bash
 
 utils=/opt/supervisor-scripts/utils
-. "${utils}/logging.sh"
+keep_console=1 . "${utils}/logging.sh"
 . "${utils}/cleanup_generic.sh"
 . "${utils}/environment.sh"
 . "${utils}/exit_serverless.sh"
 
-# Run the caddy configurator
+# Run the caddy configurator. It alone gets the console channel, for a generated
+# password (ADR 0074); Caddy does not inherit it.
 cd /opt/portal-aio/caddy_manager
-/opt/portal-aio/venv/bin/python caddy_config_manager.py
+VAST_CONSOLE_FD=${VAST_CONSOLE_FD:-} /opt/portal-aio/venv/bin/python caddy_config_manager.py
+[[ -n ${VAST_CONSOLE_FD:-} ]] && exec {VAST_CONSOLE_FD}>&-
 
 # Publish an EMPTY config only when there is genuinely nothing to publish, and
 # make it parseable rather than zero-byte.

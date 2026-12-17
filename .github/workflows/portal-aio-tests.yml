@@ -20,6 +20,13 @@ on:
 jobs:
   portal-aio-tests:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 2.8.4, which this gate has always used, and 2.11.7, which new images ship:
+        # the generated config and the origin rule must hold on both (ADR 0075).
+        caddy: ["2.8.4", "2.11.7"]
+    name: portal-aio tests (Caddy ${{ matrix.caddy }})
     steps:
       - name: Refresh runner CA trust store
         run: |
@@ -63,7 +70,7 @@ jobs:
       # silent green.
       - name: Install Caddy (on PATH for the test suite + config validation)
         run: |
-          CADDY_VERSION=2.8.4
+          CADDY_VERSION=${{ matrix.caddy }}
           for i in 1 2 3; do
             curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v${CADDY_VERSION}/caddy_${CADDY_VERSION}_linux_amd64.tar.gz" -o /tmp/caddy.tgz && break
             echo "caddy download retry ${i}"; sleep 5
@@ -115,7 +122,13 @@ jobs:
           for auth in ("true", "false"):
               import os
               os.environ["ENABLE_AUTH"] = auth
-              cf, *_ = m.generate_caddyfile(apps)
+              # The key and the credential snippets each Caddyfile imports (ADR 0077)
+              # go to a scratch directory per run, not /etc on the runner: the two
+              # runs write different snippets.
+              m.KEY_DIR = f"/tmp/vast-portal-{auth}"
+              m.AUTH_SNIPPETS_FILE = f"{m.KEY_DIR}/auth.caddy"
+              cf, snippets, *_ = m.generate_caddyfile(apps)
+              m._write_private(m.AUTH_SNIPPETS_FILE, snippets)
               open(f"/tmp/gen-{auth}.caddy", "w").write(cf)
               print(f"generated ENABLE_AUTH={auth}")
           PY
