@@ -66,7 +66,7 @@ expect_passes() {
     local label="$1" got
     shift
     got=$(probe "$@")
-    if [[ ${got%% *} == 403 || ${got##* } != "-" || ${got%% *} == 000 ]]; then
+    if [[ ${got%% *} == 403 || ${got%% *} == 5?? || ${got##* } != "-" || ${got%% *} == 000 ]]; then
         fail_later "$label" "expected to pass the origin rule, got ${got}"
     else
         echo "  ${label} → ${got%% *} ok"
