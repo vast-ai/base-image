@@ -1,4 +1,4 @@
-ARG BASE_IMAGE=vastai/base-image:cuda-12.9-mini-py312-2026-11-20
+ARG BASE_IMAGE=vastai/base-image:cuda-12.9-mini-py312-2026-12-18
 
 FROM ${BASE_IMAGE}
 ARG BASE_IMAGE
