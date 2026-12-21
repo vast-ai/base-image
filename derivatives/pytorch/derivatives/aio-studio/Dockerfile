@@ -596,6 +596,9 @@ RUN \
     set -euo pipefail && \
     create_app_venv whisper torch-2.7.1 && \
     . /venv/whisper/bin/activate && \
+    # uv, not pip: this venv has no pip of its own.
+    torch_versions_pre="$({ uv pip list --format=freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio|torchcodec)==' || :; } | sort)" && \
+    { [[ "$torch_versions_pre" == *"torch=="* ]] || { echo "FATAL: no torch seen in /venv/whisper; the constraint and the drift check would be empty"; exit 1; }; } && \
     cd /opt/workspace-internal/ && \
     git clone "${WHISPER_REPO}" Whisper-WebUI && \
     cd Whisper-WebUI && \
@@ -604,19 +607,23 @@ RUN \
     sed -i '/^torch[>=<]/d; /^torchaudio[>=<]/d; /^--extra-index-url.*pytorch/d' requirements.txt && \
     # Ensure setuptools<78 for legacy pkg_resources in build deps
     uv pip install --no-cache-dir 'setuptools<78' && \
-    uv pip install --no-cache-dir --no-build-isolation -r requirements.txt -r backend/requirements-backend.txt
+    # Hold torch while resolving (pytorch-metric-learning 3.x wants torch>=2.14).
+    printf '%s\n' "$torch_versions_pre" > /tmp/whisper-torch-constraints.txt && \
+    uv pip install --no-cache-dir --no-build-isolation -c /tmp/whisper-torch-constraints.txt -r requirements.txt -r backend/requirements-backend.txt && \
+    torch_versions_post="$({ uv pip list --format=freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio|torchcodec)==' || :; } | sort)" && \
+    [[ "$torch_versions_pre" = "$torch_versions_post" ]] || { echo "torch ecosystem version drift:"; diff <(echo "$torch_versions_pre") <(echo "$torch_versions_post"); exit 1; }
 
 # pytubefix depends on nodejs-wheel-binaries, which bundles its own Node (24.19.0 at the time of
 # writing, below the Node 24 trust floor, with no fixed release on PyPI). Node compiles its roots in,
-# so point the bundled binary at the image's own Node of the same major line, as the whisper image does.
+# so point the bundled binary at the image's own Node (the base's LTS), as the whisper image does.
 RUN \
     set -euo pipefail && \
     for w in /venv/whisper/lib/python3*/site-packages/nodejs_wheel/bin/node; do \
         if [[ -x "$w" && ! -L "$w" ]]; then \
-            major=$("$w" --version | cut -d. -f1) && \
-            own=$(ls -d /opt/nvm/versions/node/${major}.*/bin/node 2>/dev/null | sort -V | tail -1 || true) && \
-            [[ -n "$own" ]] || { echo "FATAL: no image Node on the ${major} line to replace the bundled one"; exit 1; } && \
-            ln -sf "$own" "$w"; \
+            own=$(ls -d /opt/nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1 || true) && \
+            [[ -n "$own" ]] || { echo "FATAL: no image Node to replace the bundled one"; exit 1; } && \
+            ln -sf "$own" "$w" && \
+            echo "bundled Node now $("$w" --version)"; \
         fi; \
     done
 
@@ -661,21 +668,10 @@ RUN \
     { grep -qE '^[[:space:]]*port:[[:space:]]*3000,' vite.config.ts || { echo "ERROR: ace-step-ui vite.config.ts no longer serves on port 3000; update 05-caddy-localhost-ports.sh and PORTAL_CONFIG" >&2; exit 1; }; } && \
     npm install && \
     cd server && \
+    # Upstream pins better-sqlite3 ^11: it aborts under Node 24 and won't build under Node 26.
+    npm pkg set dependencies.better-sqlite3=^12 && \
     npm install && \
-    # better-sqlite3 v11 predates Node 24 and ABORTS on load under it:
-    #   node::RemoveEnvironmentCleanupHook at ../src/api/hooks.cc:142
-    #   Assertion failed: (env) != nullptr   <- better_sqlite3.node Statement::~Statement()
-    # server/package.json asks for "^11.0.0", which resolves to 11.10.0, and this image
-    # ships ONLY Node 24 — there is no older runtime to fall back to. The UI backend
-    # therefore died on every boot, nothing listened on 3001, and the frontend served a
-    # UI whose every /api call was refused (observed live 2026-09-04: user creation 500s
-    # on /api/auth/setup). Take the newest v12 line, which supports Node 24.
-    #
-    # Pinned as >=12 rather than a fixed version so a patch release is picked up, and
-    # asserted immediately: a silent no-op here reinstates a crash that only shows up as
-    # a browser 500, three layers from the cause.
-    npm install --no-save "better-sqlite3@^12" && \
-    node -e "const v=require(\"better-sqlite3/package.json\").version; if(+v.split(\".\")[0]<12){console.error(\"FATAL: better-sqlite3 \"+v+\" is the Node 24 abort; wanted >=12\");process.exit(1)} console.log(\"better-sqlite3 \"+v+\" ok for node \"+process.version)" && \
+    node -e "const v=require(\"better-sqlite3/package.json\").version; if(+v.split(\".\")[0]<12){console.error(\"FATAL: better-sqlite3 \"+v+\" cannot run on this Node; wanted >=12\");process.exit(1)} console.log(\"better-sqlite3 \"+v+\" ok for node \"+process.version)" && \
     node -e "new (require(\"better-sqlite3\"))(\":memory:\").prepare(\"select 1\").get(); console.log(\"better-sqlite3 loads and executes under \"+process.version)" && \
     cp .env.example .env
 
