@@ -609,7 +609,12 @@ RUN \
     uv pip install --no-cache-dir 'setuptools<78' && \
     # Hold torch while resolving (pytorch-metric-learning 3.x wants torch>=2.14).
     printf '%s\n' "$torch_versions_pre" > /tmp/whisper-torch-constraints.txt && \
-    uv pip install --no-cache-dir --no-build-isolation -c /tmp/whisper-torch-constraints.txt -r requirements.txt -r backend/requirements-backend.txt && \
+    # faster-whisper 1.1.1 can't open files on PyAV 19.
+    uv pip install --no-cache-dir --no-build-isolation -c /tmp/whisper-torch-constraints.txt -r requirements.txt -r backend/requirements-backend.txt 'av<19' && \
+    # uvr imports audioread without declaring it.
+    uv pip install --no-cache-dir audioread && \
+    /venv/whisper/bin/python -c "from uvr.models import MDX, Demucs, VrNetwork, MDXC" && \
+    /venv/whisper/bin/python -c "import tempfile, wave, faster_whisper.audio as fa; f = tempfile.NamedTemporaryFile(suffix='.wav', delete=False); w = wave.open(f.name, 'wb'); w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000); w.writeframes(bytes(3200)); w.close(); fa.decode_audio(f.name)" && \
     torch_versions_post="$({ uv pip list --format=freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio|torchcodec)==' || :; } | sort)" && \
     [[ "$torch_versions_pre" = "$torch_versions_post" ]] || { echo "torch ecosystem version drift:"; diff <(echo "$torch_versions_pre") <(echo "$torch_versions_post"); exit 1; }
 
