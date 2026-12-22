@@ -205,15 +205,21 @@ RUN \
     set -euo pipefail && \
     create_app_venv voicebox torch-2.9.1 && \
     . /venv/voicebox/bin/activate && \
+    torch_versions_pre="$({ uv pip list --format=freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio|torchcodec)==' || :; } | sort)" && \
+    { [[ "$torch_versions_pre" == *"torch=="* ]] || { echo "FATAL: no torch seen in /venv/voicebox"; exit 1; }; } && \
+    printf '%s\n' "$torch_versions_pre" > /tmp/voicebox-torch-constraints.txt && \
     cd /opt/ && \
     git clone "${VOICEBOX_REPO}" voicebox && \
     cd voicebox && \
     git checkout "${VOICEBOX_REF}" && \
     cd backend && \
-    sed -i '/^torch>=/d' requirements.txt && \
-    uv pip install --no-cache-dir -r requirements.txt && \
+    sed -i -E '/^(torch|torchvision|torchaudio|torchcodec)([[:space:]]|[<>=!]|$)/d' requirements.txt && \
+    uv pip install --no-cache-dir -c /tmp/voicebox-torch-constraints.txt -r requirements.txt && \
     uv pip install --no-cache-dir --no-deps chatterbox-tts && \
     uv pip install --no-cache-dir --no-deps hume-tada && \
+    torch_versions_post="$({ uv pip list --format=freeze 2>/dev/null | grep -E '^(torch|torchvision|torchaudio|torchcodec)==' || :; } | sort)" && \
+    { [[ "$torch_versions_pre" = "$torch_versions_post" ]] || { echo "torch ecosystem version drift:"; diff <(echo "$torch_versions_pre") <(echo "$torch_versions_post"); exit 1; }; } && \
+    /venv/voicebox/bin/python -c "import torchaudio" && \
     # Build web frontend
     cd /opt/voicebox && \
     . /opt/nvm/nvm.sh && \
