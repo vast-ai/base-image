@@ -197,10 +197,11 @@ run_bg_user "kde" env LD_PRELOAD="$(. /opt/supervisor-scripts/utils/selkies.sh; 
 # --- 7. VNC ---
 VNC_PASS="${VNC_PASSWORD:-$OPEN_BUTTON_TOKEN}"
 runuser -u user -- /usr/bin/x11vnc --storepasswd "${VNC_PASS}" "${XDG_RUNTIME_DIR}/.vncpasswd" 2>/dev/null
-run_bg_user "x11vnc" /usr/bin/x11vnc \
+# Loopback only: a native VNC client comes in over an SSH tunnel (L139).
+run_bg_user "x11vnc" /usr/bin/x11vnc -localhost \
     -display "${DISPLAY}" -forever -shared \
     -rfbport 5900 -rfbauth "${XDG_RUNTIME_DIR}/.vncpasswd"
-log "VNC server listening on :5900"
+log "VNC server listening on 127.0.0.1:5900"
 
 # --- 8. Selkies streaming and its TURN server (ADR 0050) ---
 # The shared library decides the transport from what Caddy serves (HTTPS ->
@@ -219,7 +220,7 @@ resize_display "${DISPLAY_SIZEW}x${DISPLAY_SIZEH}" && log "Display resized to ${
 log "=========================================="
 log "Desktop stack ready"
 log "  Selkies:          http://localhost:16100 (transport logged by selkies)"
-log "  VNC:              vnc://localhost:5900"
+log "  VNC:              vnc://localhost:5900 (loopback only; use an SSH tunnel)"
 log "  Resolution:       ${DISPLAY_SIZEW}x${DISPLAY_SIZEH}"
 log "=========================================="
 

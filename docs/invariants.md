@@ -2792,3 +2792,23 @@ reaper sweep 20:06 UTC; the 19:41 sweep was the last to pass). Two callers broke
   case. The fixed `get_instance` saw the instance running with its port mapping, the
   reaper listed it as a candidate in its label scope, and its per-instance v0 destroy
   removed it.
+
+
+### A desktop's VNC server is bound to loopback — **GATED (L139)**
+
+The image's services listen on loopback and are reached through Caddy, which carries the
+instance's authentication and TLS, or over SSH. Both desktop images (`linux-desktop`, and
+`aio-studio` through its base) launch `x11vnc` with `-localhost`, so it follows the same
+convention.
+
+- Every `x11vnc` server launch in the repo carries `-localhost` (L139; mutation tests
+  `test_L139_mut_x11vnc_back_on_every_interface_fires`, one per image).
+- On a running instance the suite holds it there: `linux-desktop.d/20-vnc-loopback.sh`
+  and `aio-base.d/26-vnc-loopback.sh` read the bind from the socket table, require a VNC
+  greeting on `127.0.0.1:5900`, and require a connection to each of the container's own
+  non-loopback addresses to be refused.
+- Templates need no change. One that maps 5900 keeps working; the mapping is unused.
+- The browser routes are unchanged (Selkies and Guacamole behind Caddy; Guacamole
+  connects to `127.0.0.1:5900`). A native VNC client uses an SSH tunnel.
+- This supersedes the part of ADR 0028 that expected `linux-desktop`'s x11vnc to be
+  declared in an exposure allowlist (ADR 0073).

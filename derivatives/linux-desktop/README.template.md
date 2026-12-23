@@ -47,7 +47,7 @@ The desktop environment will initialize automatically *(this takes a couple of m
 Choose your preferred connection method:
 - **Selkies Desktop** (port 6100) - Best performance, audio support, hardware video encoding
 - **Guacamole VNC** (port 6200) - Browser-based VNC, good compatibility
-- **Direct VNC** (port 5900) - Use your preferred VNC client
+- **Your own VNC client** - Through an SSH tunnel (see **VNC** below)
 
 > **HTTPS Option:** Want secure connections? Set `ENABLE_HTTPS=true` in the **Environment Variables section** of your Vast.ai account settings page. You'll need to [install the Vast.ai certificate](https://docs.vast.ai/instances/jupyter) to avoid browser warnings.
 
@@ -79,7 +79,13 @@ VNC is transported by the Guacamole protocol and may be slightly faster than dir
 
 ### **VNC**
 
-You can use your preferred VNC client to connect on the port mapped to `INSTANCE_IP:5900`
+The VNC server listens inside the instance, on `127.0.0.1:5900`, and is reached over SSH, which encrypts the session. To use your preferred VNC client, first open an SSH tunnel from your own machine:
+
+```
+ssh -p SSH_PORT -L 5900:127.0.0.1:5900 root@INSTANCE_IP
+```
+
+Use the SSH address and port shown for your instance, keep that session open, and point your VNC client at `localhost:5900`.
 
 You will need to supply the value of environment variable `$OPEN_BUTTON_TOKEN` as a password. This is randomly generated on first boot and is also visible in the instance logs.
 
@@ -97,7 +103,7 @@ Instead of connecting to ports exposed to the internet, you can use SSH port for
 | Service | External Port | Internal Port |
 |---------|---------------|---------------|
 | Instance Portal | 1111 | 11111 |
-| x11vnc | 5900 | 5900 |
+| x11vnc | SSH tunnel only | 5900 |
 | Selkies Desktop | 6100 | 16100 |
 | Guacamole VNC | 6200 | 16200 |
 | Syncthing | 8384 | 18384 |
@@ -129,7 +135,7 @@ If both are set, the manifest runs first and the script runs as its final phase.
 | Method | Best For | What You Get |
 |--------|----------|--------------|
 | **Selkies** | Interactive desktop work | Low-latency desktop with audio |
-| **VNC** | Compatibility | Works with any VNC client |
+| **VNC** | Compatibility | Works with any VNC client, over an SSH tunnel |
 | **Jupyter** | File management & terminals | Browser-based coding environment |
 | **SSH** | Terminal work | Full command-line access |
 
