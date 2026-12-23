@@ -74,7 +74,7 @@ env:
   # Bumped 2026-10-26 to base-2026-10-26: the first aio base on the Selkies 2.0 desktop and the
   # CA-trust refresh, passed live-GPU QA (base/29-ca-trust, aio-base.d/25-selkies-live) before
   # publication.
-  DEFAULT_AIO_BASE: "vastai/aio-studio:base-2026-10-26"
+  DEFAULT_AIO_BASE: "vastai/aio-studio:base-2026-12-21"
   DEFAULT_DOCKERHUB_REPO: "aio-studio"
   # AI Toolkit is pinned, not resolved from HEAD. Upstream 60ca869 (2026-09-24) moved to
   # torchcodec 0.15.0, which needs torch >= 2.11; the aio base offers 2.10/2.9.1/2.7.1 and

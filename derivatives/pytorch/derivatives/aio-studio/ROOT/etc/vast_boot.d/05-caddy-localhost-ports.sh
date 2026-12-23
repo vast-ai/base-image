@@ -4,7 +4,8 @@
 # Wan2GP: its launcher runs wgp.py on ${WAN2GP_PORT:-17861}.
 # ACE Step UI: the vite frontend port, fixed in ace-step-ui's vite.config.ts
 # (asserted in the Dockerfile). Its backend accepts only a localhost Origin.
-caddy_localhost_ports=("${WAN2GP_PORT:-17861}" 3000)
+# Voicebox: VOICEBOX_ARGS serves it on 17493; it refuses a foreign Origin.
+caddy_localhost_ports=("${WAN2GP_PORT:-17861}" 3000 17493)
 
 # ---- shared body: identical in every image (ADR 0043) ----
 # Some apps reject a WebSocket or POST whose Origin is not exactly scheme://Host
