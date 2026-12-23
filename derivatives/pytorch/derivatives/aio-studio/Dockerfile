@@ -67,7 +67,8 @@ RUN \
     create_app_venv comfyui main && \
     . /venv/comfyui/bin/activate && \
     if [[ "$(dpkg --print-architecture)" == "amd64" ]]; then \
-        uv pip install --no-cache-dir xformers sageattention==1.0.6 --torch-backend "${PYTORCH_BACKEND}"; \
+        # xformers 0.0.36 needs mslk, which has no build for this torch.
+        uv pip install --no-cache-dir 'xformers<0.0.36' sageattention==1.0.6 --torch-backend "${PYTORCH_BACKEND}"; \
     fi && \
     # onnxruntime-gpu (and insightface, which uses it for face detection/swap)
     # has no aarch64 wheels at any version. Gate the same way as xformers so
@@ -109,7 +110,8 @@ RUN \
     create_app_venv forge main && \
     . /venv/forge/bin/activate && \
     if [[ "$(dpkg --print-architecture)" == "amd64" ]]; then \
-        uv pip install --no-cache-dir xformers sageattention==1.0.6 --torch-backend "${PYTORCH_BACKEND}"; \
+        # xformers 0.0.36 needs mslk, which has no build for this torch.
+        uv pip install --no-cache-dir 'xformers<0.0.36' sageattention==1.0.6 --torch-backend "${PYTORCH_BACKEND}"; \
     fi && \
     cd /opt/workspace-internal/ && \
     git clone "${FORGE_REPO}" stable-diffusion-webui-forge && \
