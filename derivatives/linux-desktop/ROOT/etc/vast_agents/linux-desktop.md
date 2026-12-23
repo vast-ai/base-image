@@ -20,11 +20,12 @@ endpoint; it's an interactive GUI to drive visually or automate. Built on the
   application records.
 - **Guacamole** HTML5 VNC (Tomcat, internal 16200).
 
-Either way `x11vnc` also serves the raw display on `:5900` for a native VNC client
-(reach it by SSH-forwarding 5900, base.md §7). The VNC password is **`VNC_PASSWORD`**
+Either way `x11vnc` also serves the raw display on `127.0.0.1:5900` for a native VNC
+client. It is bound to loopback, so a native client connects by SSH-forwarding 5900
+(base.md §7). The VNC password is **`VNC_PASSWORD`**
 if set at launch, otherwise **`OPEN_BUTTON_TOKEN`** (the instance token). The
 in-browser Guacamole path applies this for you; you only need it for a direct
-client on `:5900`.
+client over that tunnel.
 
 ### Driving the desktop headlessly (no browser)
 

@@ -186,9 +186,9 @@ The allowlist is **layered**, like `vast_boot.d`/`conf.d`: base ships the platfo
 dropping a fragment in its `ROOT/` overlay:
 
 ```
-# ROOT/opt/instance-tools/tests/exposure-allowlist/50-linux-desktop.conf
+# ROOT/opt/instance-tools/tests/exposure-allowlist/50-<name>.conf
 # <port|env:VAR>/proto   class   note
-5900/tcp                 raw     VNC (no global auth gate; template/operator's responsibility)
+3478/udp                 raw     TURN relay (no global auth gate; template/operator's responsibility)
 ```
 
 `class` ∈ `raw` | `self-auth-http` | `harness` | `platform`. Only declare a port you
