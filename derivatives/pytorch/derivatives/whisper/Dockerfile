@@ -49,9 +49,11 @@ RUN \
     sed -i -E '/^(torch|torchvision|torchaudio|torchcodec)([[:space:]]|[<>=!])|^--extra-index-url.*pytorch/d' requirements.txt backend/requirements-backend.txt && \
     # Ensure setuptools<78 for legacy pkg_resources in build deps
     uv pip install --no-cache-dir 'setuptools<78' && \
+    # Hold torch while resolving (pytorch-metric-learning 3.x wants torch>=2.14).
+    printf '%s\n' "$torch_versions_pre" > /tmp/torch-constraints.txt && \
     # faster-whisper 1.1.1 (pinned upstream) calls av.open(..., metadata_errors=...), which PyAV 19 removed,
     # and it does not cap av: without this every uploaded file fails to open.
-    uv pip install --no-cache-dir --no-build-isolation -r requirements.txt -r backend/requirements-backend.txt 'av<19' && \
+    uv pip install --no-cache-dir --no-build-isolation -c /tmp/torch-constraints.txt -r requirements.txt -r backend/requirements-backend.txt 'av<19' && \
     # uvr imports audioread without declaring it; librosa supplied it until 1.0 dropped the dependency,
     # and without it BGM separation fails to import and the API refuses to start.
     uv pip install --no-cache-dir audioread && \
@@ -63,16 +65,16 @@ RUN \
 
 # pytubefix depends on nodejs-wheel-binaries, which bundles its own Node (24.19.0 at the time of
 # writing, below the Node 24 trust floor, with no fixed release on PyPI). Node compiles its roots in,
-# so point the bundled binary at the image's own Node of the same major line. One-off until upstream
+# so point the bundled binary at the image's own Node (the base's LTS). One-off until upstream
 # ships a fixed wheel; the base's refresh should take this over.
 RUN \
     set -euo pipefail && \
     w=/venv/main/lib/python3.12/site-packages/nodejs_wheel/bin/node && \
     if [[ -x "$w" && ! -L "$w" ]]; then \
-        major=$("$w" --version | cut -d. -f1) && \
-        own=$(ls -d /opt/nvm/versions/node/${major}.*/bin/node 2>/dev/null | sort -V | tail -1 || true) && \
-        [[ -n "$own" ]] || { echo "FATAL: no image Node on the ${major} line to replace the bundled one"; exit 1; } && \
-        ln -sf "$own" "$w"; \
+        own=$(ls -d /opt/nvm/versions/node/v*/bin/node 2>/dev/null | sort -V | tail -1 || true) && \
+        [[ -n "$own" ]] || { echo "FATAL: no image Node to replace the bundled one"; exit 1; } && \
+        ln -sf "$own" "$w" && \
+        echo "bundled Node now $("$w" --version)"; \
     fi
 
 # CA data that does not follow the OS store on its own, after every install above (ADR 0058).
