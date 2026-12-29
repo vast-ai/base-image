@@ -79,7 +79,7 @@ VNC is transported by the Guacamole protocol and may be slightly faster than dir
 
 ### **VNC**
 
-The VNC server listens inside the instance, on `127.0.0.1:5900`, and is reached over SSH, which encrypts the session. To use your preferred VNC client, first open an SSH tunnel from your own machine:
+To use your preferred VNC client, first open an SSH tunnel from your own machine:
 
 ```
 ssh -p SSH_PORT -L 5900:127.0.0.1:5900 root@INSTANCE_IP

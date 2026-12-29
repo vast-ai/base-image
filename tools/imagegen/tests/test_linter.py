@@ -6422,6 +6422,9 @@ def test_L139_storing_the_password_opens_no_listener(tmp_path):
     "{ x11vnc -display :20; }\n",
     "! x11vnc -display :20\n",
     'run_bg_user "x11vnc" /usr/bin/x11vnc \\\n    -display :20 -rfbport 5900\n',
+    "x11vnc -passwd '-localhost' -display :20\n",                 # another option's value
+    "x11vnc -passwd -query -display :20\n",
+    "x11vnc -display :20 -localhost\n",                           # not the first argument
 ])
 def test_L139_a_launch_is_judged_on_its_own_arguments(tmp_path, body):
     assert _codes(_src(tmp_path, "ROOT/opt/supervisor-scripts/x.sh", body), "L139")

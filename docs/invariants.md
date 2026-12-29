@@ -2801,7 +2801,7 @@ instance's authentication and TLS, or over SSH. Both desktop images (`linux-desk
 `aio-studio` through its base) launch `x11vnc` with `-localhost`, so it follows the same
 convention.
 
-- Every `x11vnc` server launch in the repo carries `-localhost` (L139; mutation tests
+- Every `x11vnc` server launch in the repo has `-localhost` as its first argument (L139; mutation tests
   `test_L139_mut_x11vnc_back_on_every_interface_fires`, one per image).
 - On a running instance the suite holds it there: `linux-desktop.d/20-vnc-loopback.sh`
   and `aio-base.d/26-vnc-loopback.sh` read the bind from the socket table, require a VNC
