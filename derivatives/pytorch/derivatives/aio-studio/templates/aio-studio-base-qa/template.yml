@@ -72,7 +72,7 @@ env:
   # turns pytorch.d/05-venv-manifest from a skip into the check that catches a base
   # rebuilt on the wrong multi-torch family by ABSENCE rather than by version.
   EXPECTED_TORCH_VENVS: "main torch-2.9.1 torch-2.7.1"
-  INSTANCE_TEST_REQUIRE_PASS: "base/60-gpu-cuda base/61-cuda-compute base/62-gpu-libraries pytorch.d/05-venv-manifest aio-base.d/10-base-venvs aio-base.d/20-base-desktop aio-base.d/25-selkies-live"
+  INSTANCE_TEST_REQUIRE_PASS: "base/60-gpu-cuda base/61-cuda-compute base/62-gpu-libraries pytorch.d/05-venv-manifest aio-base.d/10-base-venvs aio-base.d/20-base-desktop aio-base.d/25-selkies-live aio-base.d/26-vnc-loopback"
 # QA gate floors (ADR 0005): smallest viable box.
 extra_filters:
   compute_cap:

@@ -111,7 +111,7 @@ This means you can fine-tune a model and immediately serve it for inference — 
 |---------|---------------|---------------|
 | Instance Portal | 1111 | 11111 |
 | Desktop (Selkies) | 6100 | 16100 |
-| VNC | 5900 | 5900 |
+| VNC | SSH tunnel only (`ssh -L 5900:127.0.0.1:5900`) | 5900 |
 | ComfyUI | 8188 | 18188 |
 | SD Forge | 7860 | 17860 |
 | Wan2GP | 7861 | 17861 |

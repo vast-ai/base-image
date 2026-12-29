@@ -23,7 +23,7 @@ done
 cat > /etc/guacamole/noauth-config.xml << EOF
 <configs>
     <config name="VNC Desktop" protocol="vnc">
-        <param name="hostname" value="localhost" />
+        <param name="hostname" value="127.0.0.1" />
         <param name="port" value="5900" />
         <param name="password" value="${VNC_PASSWORD:-$OPEN_BUTTON_TOKEN}" />
     </config>
