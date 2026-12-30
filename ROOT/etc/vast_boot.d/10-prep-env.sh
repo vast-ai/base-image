@@ -62,10 +62,11 @@ _vast_note_unexpanded() {
 mkdir -p "${WORKSPACE}"
 cd "${WORKSPACE}"
 
-# Remove python/pip from the sys-venv shim so the image's own interpreters
-# take over now that Vast bootstrapping is complete.
-rm -f /opt/sys-venv/shim/python /opt/sys-venv/shim/python3*
-rm -f /opt/sys-venv/shim/pip /opt/sys-venv/shim/pip3*
+# The platform's launch script runs `pip install` on every start, with the PATH from the
+# image's ENV: /opt/sys-venv/shim must keep its pip and python. Everything started from
+# here on uses /opt/sys-venv/tools, the same commands without pip and python, so the
+# image's own interpreters are the ones found.
+[[ -d /opt/sys-venv/tools ]] && export PATH="${PATH//\/opt\/sys-venv\/shim//opt/sys-venv/tools}"
 
 # Remove Jupyter from the portal config if no port or running in SSH only mode
 if [[ -z "${VAST_TCP_PORT_8080}" ]] || { [[ -f /.launch ]] && ! grep -qi jupyter /.launch && [[ "${JUPYTER_OVERRIDE,,}" != "true" ]]; }; then
@@ -94,7 +95,7 @@ instance_identifier=$(echo "${CONTAINER_ID:-${VAST_CONTAINERLABEL:-${CONTAINER_L
 message="# Template controlled environment for C.${instance_identifier}"
 if [[ -z "${instance_identifier:-}" ]] || ! grep -q "$message" /etc/environment; then
     echo "$message" > /etc/environment
-    echo 'PATH="/opt/instance-tools/bin:/opt/sys-venv/shim:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
+    echo 'PATH="/opt/instance-tools/bin:/opt/sys-venv/tools:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"' \
         >> /etc/environment
     _vast_dump_env >> /etc/environment
     _vast_note_unexpanded

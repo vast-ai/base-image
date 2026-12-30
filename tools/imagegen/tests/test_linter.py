@@ -1862,6 +1862,7 @@ _RULES_PATH_PLACEHOLDERS = {
 _RULES_BUILD_TIME_PATHS = {
     "/opt/sys-venv": "tools/convert-non-vast-image.sh",
     "/opt/sys-venv/shim": "tools/convert-non-vast-image.sh",
+    "/opt/sys-venv/tools": "tools/convert-non-vast-image.sh",
 }
 
 
@@ -2812,12 +2813,12 @@ def test_L075_a_system_only_path_fires(tmp_path):
     self-test whose verdict depends on the base image is testing the base image."""
     img = make(tmp_path, cls="base")
     _selftest(img, "_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
-    assert has(img, tmp_path, "L075", "/opt/sys-venv/shim")
+    assert has(img, tmp_path, "L075", "/opt/sys-venv/tools")
 
 
 def test_L075_including_the_image_tool_dirs_is_clean(tmp_path):
     img = make(tmp_path, cls="base")
-    _selftest(img, "_PATH=/opt/instance-tools/bin:/opt/sys-venv/shim:/usr/bin:/bin")
+    _selftest(img, "_PATH=/opt/instance-tools/bin:/opt/sys-venv/tools:/usr/bin:/bin")
     assert "L075" not in errs(img, tmp_path)
 
 
