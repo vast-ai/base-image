@@ -66,7 +66,7 @@ cd "${WORKSPACE}"
 # image's ENV: /opt/sys-venv/shim must keep its pip and python. Everything started from
 # here on uses /opt/sys-venv/tools, the same commands without pip and python, so the
 # image's own interpreters are the ones found.
-[[ -d /opt/sys-venv/tools ]] && export PATH="${PATH//\/opt\/sys-venv\/shim//opt/sys-venv/tools}"
+[[ -d /opt/sys-venv/tools ]] && export PATH="${PATH//\/opt\/sys-venv\/shim://opt/sys-venv/tools:}"
 
 # Remove Jupyter from the portal config if no port or running in SSH only mode
 if [[ -z "${VAST_TCP_PORT_8080}" ]] || { [[ -f /.launch ]] && ! grep -qi jupyter /.launch && [[ "${JUPYTER_OVERRIDE,,}" != "true" ]]; }; then

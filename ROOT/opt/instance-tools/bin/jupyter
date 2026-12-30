@@ -9,7 +9,7 @@ fi
 
 # The platform starts Jupyter with the launch PATH. Terminals and kernels get the
 # image's own pip and python, as in 10-prep-env.sh.
-[[ -d /opt/sys-venv/tools ]] && export PATH="${PATH//\/opt\/sys-venv\/shim//opt/sys-venv/tools}"
+[[ -d /opt/sys-venv/tools ]] && export PATH="${PATH//\/opt\/sys-venv\/shim://opt/sys-venv/tools:}"
 
 type="$1"
 

@@ -56,7 +56,7 @@ def test_the_hook_and_the_jupyter_wrapper_make_the_same_swap():
 
 def test_the_swap_changes_only_the_shim_entry():
     line = _swap_line(HOOK).replace("-d /opt/sys-venv/tools", "-d /")
-    path = "/opt/instance-tools/bin:/opt/sys-venv/shim:/opt/engine/bin:/usr/bin:/bin"
+    path = "/opt/sys-venv/shim-extra/bin:/opt/instance-tools/bin:/opt/sys-venv/shim:/opt/engine/bin:/usr/bin:/bin"
     out = _sh(line + '; echo "$PATH"', PATH=path)
     assert out == path.replace("/shim:", "/tools:")
     assert _sh(line + '; echo "$PATH"', PATH="/usr/bin:/bin") == "/usr/bin:/bin"
