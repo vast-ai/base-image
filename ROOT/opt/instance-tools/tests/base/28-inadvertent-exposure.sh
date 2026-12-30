@@ -39,6 +39,8 @@ is_serverless && test_skip "serverless: no Caddy gate; exposure model differs (A
 # silently degraded pass is the worst outcome — skip loudly instead. The automated
 # path (runner.sh at boot) is root; this only affects `runner.sh --manual` over SSH.
 [[ "$EUID" -eq 0 ]] || test_skip "exposure scan requires root (ss -p cannot attribute other users' sockets; a non-root scan would pass without deciding)"
+# Exposure is decided under runc (ADR 0055).
+is_gvisor_runtime && test_skip "exposure is verified under runc; listener tables are incomplete under gVisor"
 
 ALLOW_DIR="$(cd "$(dirname "$0")/.." && pwd)/exposure-allowlist"
 
@@ -177,11 +179,22 @@ if [[ "$rc" -ge 2 ]]; then
     test_fail "exposure scan could not run (see above) — the check decided nothing; treat as unverified, not clean"
 fi
 
+# ── Visibility: `ss` must show a sentinel listener of each bindable family ────
+unseen=""
+for proto in tcp udp; do
+    why=$(listeners_visible "$proto") || unseen+="${unseen:+; }${why}"
+done
+
 # ADR 0006 cond 2: advisory until a clean baseline is demonstrated, then promote
 # (EXPOSURE_ENFORCE=true, then flip the default). A hard fail on day one would red
 # every image and break the baseline-stays-CLEAN protocol.
 if [[ "${EXPOSURE_ENFORCE:-false}" == "true" && "$rc" -ne 0 ]]; then
     test_fail "inadvertent public exposure detected (see above) — a public port is neither behind Caddy nor allowlisted"
+fi
+
+# Undecided fails whatever EXPOSURE_ENFORCE says; an enforced violation is reported first.
+if [[ -n "$unseen" ]]; then
+    test_fail "exposure scan undecided: listeners are not fully visible to ss here (${unseen}) — the check decided nothing; treat as unverified, not clean"
 fi
 
 # The summary line is the only thing most readers see, so it must never claim a
