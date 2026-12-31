@@ -22,7 +22,7 @@ mv /tmp/squashfs-root /opt/pinokio
 if /opt/instance-tools/bin/is-gvisor; then
   for helper in /opt/pinokio/resources/app.asar.unpacked/node_modules/go-get-folder-size/dist/*linux*/go-get-folder-size; do
     [ -f "$helper" ] || continue
-    printf '%s\n' '#!/bin/sh' 'du -sb . 2>/dev/null | cut -f1 | tr -d "\n"' > "$helper"
+    printf '%s\n' '#!/bin/sh' 'size=$(du -sb .) && set -- $size && printf %s "$1"' > "$helper"
   done
 fi
 chown -R "${USER_NAME}:root" /opt/pinokio
