@@ -17,6 +17,14 @@ wget -O "${FILE_NAME}" "https://github.com/pinokiocomputer/pinokio/releases/down
 chmod +x "${FILE_NAME}"
 ./"${FILE_NAME}" --appimage-extract
 mv /tmp/squashfs-root /opt/pinokio
+# Under gVisor, measure app folder sizes with du: Pinokio's bundled helper
+# starts more threads than the process limit allows.
+if /opt/instance-tools/bin/is-gvisor; then
+  for helper in /opt/pinokio/resources/app.asar.unpacked/node_modules/go-get-folder-size/dist/*linux*/go-get-folder-size; do
+    [ -f "$helper" ] || continue
+    printf '%s\n' '#!/bin/sh' 'du -sb . 2>/dev/null | cut -f1 | tr -d "\n"' > "$helper"
+  done
+fi
 chown -R "${USER_NAME}:root" /opt/pinokio
 rm -f "/tmp/${FILE_NAME}"
 EOF
