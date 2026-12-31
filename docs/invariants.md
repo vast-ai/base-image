@@ -2805,9 +2805,12 @@ unpinned, with the first `pip` on PATH. Then it starts Jupyter from PATH.
   existed (`base/46-venv-mirror`: dangling links) and the engine failed on
   `import psutil`. Every draw failed.
 - The entry had been left out on the reasoning that `vast_boot.d/10-prep-env.sh` adds
-  it at boot. The platform's install runs at create, before any boot stage. That stage
-  also removes the shim's `python` and `pip`, so that after boot the image's own
-  interpreters are the ones found.
+  it at boot. The platform's install runs at create, before any boot stage.
+- The platform's launch script runs `pip install bash_kernel` again on every start, so
+  nothing may remove `pip` or `python` from the shim. `10-prep-env.sh` and the `jupyter`
+  wrapper replace the shim on PATH with `/opt/sys-venv/tools`, the same commands without
+  those two, so that after boot the image's own interpreters are the ones found.
+  Runtime check: `base/47-sys-venv-path.sh`.
 - Not covered: entrypoint launch mode and SSH launch mode were not measured.
 
 

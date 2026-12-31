@@ -145,7 +145,7 @@ mkdir -p "$_tmp/home" "$_tmp/ws" "$_tmp/state" "$_tmp/hfhome"
 # CONTAINER_ID and CONTAINER_API_KEY are absent ON PURPOSE, not by oversight:
 # they are what failure.py needs to call the API, so without them the destroy
 # path cannot fire even if some future edit re-enables it.
-_PATH=/opt/instance-tools/bin:/opt/sys-venv/shim:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+_PATH=/opt/instance-tools/bin:/opt/sys-venv/tools:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
 # Validate each thread cap and collect the survivors as VAR=value assignments.
 _thread_env=()

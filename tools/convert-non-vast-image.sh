@@ -186,9 +186,9 @@ update-ca-certificates
 # Protect the system python directory when Vast bootstrapping adds jupyter.
 # Everything is installed into an isolated venv, then a shim directory at
 # the front of PATH exposes all binaries (including python/pip).  At boot,
-# 10-prep-env.sh removes the python/pip shims so the image's own
-# interpreters take over while tools like jupyter and supervisord remain
-# reachable.
+# 10-prep-env.sh swaps it on PATH for a second directory without python/pip,
+# so the image's own interpreters take over while tools like jupyter and
+# supervisord remain reachable.
 uv venv -p 3.12 --seed /opt/sys-venv
 VIRTUAL_ENV=/opt/sys-venv uv pip install --no-cache-dir \
     jupyter \
@@ -211,6 +211,11 @@ mkdir -p /opt/sys-venv/shim
 for bin in /opt/sys-venv/bin/*; do
     ln -sf "$bin" "/opt/sys-venv/shim/$(basename "$bin")"
 done
+# The same commands without python and pip: what 10-prep-env.sh puts on PATH.
+mkdir -p /opt/sys-venv/tools
+cp -P /opt/sys-venv/shim/* /opt/sys-venv/tools/
+rm -f /opt/sys-venv/tools/python /opt/sys-venv/tools/python3* \
+      /opt/sys-venv/tools/pip /opt/sys-venv/tools/pip3*
 
 # /venv/main: a plain venv whose site-packages is a per-file symlink mirror of the DECLARED
 # engine interpreter's (VAST_ENGINE_PYTHON, or "none"), built before anything is installed
